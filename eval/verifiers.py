@@ -213,45 +213,70 @@ def extract_math_answer(text: str) -> str:
     return source.strip().splitlines()[-1].strip() if source.strip() else ""
 
 
-def _normalize_math_str(expr: str) -> str:
+def _strip_math_wrappers(expr: str) -> str:
+    """Strip common LaTeX wrappers, escaped currency, units, LHS assignments, and approx tails."""
     s = (expr or "").strip()
-    s = s.replace("$", "").replace("\\%", "%").replace(",", "")
+    # Remove escaped dollars and raw dollars BEFORE stripping whitespace/symbols.
+    s = s.replace("\\$", "").replace("$", "").replace("\\%", "%").replace(",", "")
     s = s.replace("\\left", "").replace("\\right", "")
     s = s.replace("\\!", "").replace("\\,", "").replace("\\;", "").replace("\\ ", " ")
     s = s.replace("\\dfrac", "\\frac").replace("\\tfrac", "\\frac")
     s = s.replace("\\cdot", "*").replace("\\times", "*")
     s = s.replace("−", "-")
-    s = re.sub(r"\\text\{([^}]*)\}", r"\1", s)
-    s = re.sub(r"\s+", "", s)
-    return s.rstrip(".")
+    # Strip trailing approximate decimal suffix like "\approx 7.14" or "≈ 7.14"
+    s = re.sub(r"(?:\\approx|≈).*$", "", s)
+    # Strip trailing text units like "\text{ cm}" or "\text{dollars}"
+    s = re.sub(r"\\text\{[^}]*\}", "", s)
+    s = re.sub(r"\\mathrm\{[^}]*\}", "", s)
+    # Normalize braceless \sqrt2 -> \sqrt{2} and \frac12 -> \frac{1}{2}
+    s = re.sub(r"\\sqrt([0-9a-zA-Z])(?![0-9a-zA-Z{])", r"\\sqrt{\1}", s)
+    s = re.sub(r"\\frac([0-9a-zA-Z])([0-9a-zA-Z])(?![0-9a-zA-Z{])", r"\\frac{\1}{\2}", s)
+    s = s.replace("\\quad", "").replace("\\qquad", "")
+    s = re.sub(r"\s+", "", s).rstrip(".")
+    # Drop trailing unit words when gold is numeric/symbolic (handled safely by caller too)
+    return s
+
+
+def _normalize_math_str(expr: str) -> str:
+    return _strip_math_wrappers(expr)
+
+
+def _strip_lhs_assignment(s: str) -> str:
+    """Drop leading single-identifier assignment like 'w=6-5i' or 'DE=\\sqrt{51}'."""
+    if "=" in s:
+        parts = s.split("=")
+        if len(parts) == 2 and re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_']{0,8}", parts[0]):
+            return parts[1]
+    return s
 
 
 def _to_sympy_expr(expr: str) -> Any:
     """Convert a simple LaTeX or plain math string to a SymPy expression."""
     import sympy as sp
 
-    s = _normalize_math_str(expr)
+    s = _strip_lhs_assignment(_normalize_math_str(expr))
     if not s:
         raise ValueError("empty")
 
-    # Convert simple \frac{a}{b} and \sqrt{a} into Python/SymPy syntax.
     prev = None
     while prev != s:
         prev = s
         s = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"((\1)/(\2))", s)
         s = re.sub(r"\\sqrt\{([^{}]+)\}", r"sqrt(\1)", s)
+    # Handle implicit multiplication like 11sqrt(2) or 2pi
+    s = re.sub(r"(\d)(sqrt|pi|[a-zA-Z])", r"\1*\2", s)
     s = s.replace("^", "**")
     s = s.replace("\\pi", "pi")
+    s = s.replace("i", "I") if re.search(r"(?<![a-zA-Z])i(?![a-zA-Z])", s) else s
     if s.endswith("%"):
         return sp.sympify(s[:-1]) / 100
-    # Reject obviously non-math strings to keep sympify safe and fast.
     if re.search(r"[^0-9a-zA-Z_+\-*/().]", s):
         raise ValueError("unsupported chars")
     return sp.sympify(s)
 
 
 def _try_float(expr: str) -> Optional[float]:
-    s = _normalize_math_str(expr)
+    s = _strip_lhs_assignment(_normalize_math_str(expr))
     if not s:
         return None
     if s.endswith("%"):
@@ -290,41 +315,64 @@ def verify_math_answer(
     norm_gold = _normalize_math_str(gold_ans)
     if not norm_pred or not norm_gold:
         return False
-    if norm_pred.lower() == norm_gold.lower():
-        return True
 
-    # 1. Try math_verify if installed
+    pred_candidates = [norm_pred]
+    stripped_pred = _strip_lhs_assignment(norm_pred)
+    if stripped_pred != norm_pred:
+        pred_candidates.append(stripped_pred)
+
+    gold_candidates = [norm_gold]
+    stripped_gold = _strip_lhs_assignment(norm_gold)
+    if stripped_gold != norm_gold:
+        gold_candidates.append(stripped_gold)
+
+    for pc in pred_candidates:
+        for gc in gold_candidates:
+            if pc.lower() == gc.lower():
+                return True
+
+    # 1. Try math_verify if installed (try normalized + raw candidates)
     try:
         from math_verify import parse, verify as mv_verify
 
-        if mv_verify(parse(gold_ans), parse(pred_ans)):
-            return True
+        for pc in [pred_ans] + pred_candidates:
+            for gc in [gold_ans] + gold_candidates:
+                try:
+                    if mv_verify(parse(gc), parse(pc)):
+                        return True
+                except Exception:
+                    continue
     except Exception:
         pass
 
     # 2. Numeric tolerance check
-    pf = _try_float(pred_ans)
-    gf = _try_float(gold_ans)
-    if pf is not None and gf is not None:
-        if math.isfinite(pf) and math.isfinite(gf):
-            return math.isclose(pf, gf, rel_tol=rtol, abs_tol=atol)
+    for pc in pred_candidates:
+        pf = _try_float(pc)
+        if pf is None or not math.isfinite(pf):
+            continue
+        for gc in gold_candidates:
+            gf = _try_float(gc)
+            if gf is not None and math.isfinite(gf):
+                if math.isclose(pf, gf, rel_tol=rtol, abs_tol=atol):
+                    return True
 
     # 3. SymPy symbolic equivalence check
     try:
         import sympy as sp
 
-        pe = _to_sympy_expr(pred_ans)
-        ge = _to_sympy_expr(gold_ans)
-        diff = sp.simplify(pe - ge)
-        if diff == 0:
-            return True
-        try:
-            pval = complex(pe.evalf())
-            gval = complex(ge.evalf())
-            if abs(pval - gval) <= max(atol, rtol * max(abs(pval), abs(gval))):
-                return True
-        except Exception:
-            pass
+        for pc in pred_candidates:
+            for gc in gold_candidates:
+                try:
+                    pe = _to_sympy_expr(pc)
+                    ge = _to_sympy_expr(gc)
+                    if sp.simplify(pe - ge) == 0:
+                        return True
+                    pval = complex(pe.evalf())
+                    gval = complex(ge.evalf())
+                    if abs(pval - gval) <= max(atol, rtol * max(abs(pval), abs(gval))):
+                        return True
+                except Exception:
+                    continue
     except Exception:
         pass
 

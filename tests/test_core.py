@@ -113,6 +113,12 @@ class TestVerifiers(unittest.TestCase):
         self.assertTrue(verify_math_answer("<think>0.5</think>\n\\boxed{\\frac{1}{2}}", "0.5"))
         self.assertTrue(verify_math_answer("#### 42", "42"))
         self.assertFalse(verify_math_answer("\\boxed{41}", "42"))
+        # Regressions from real Qwen4-35B-A3B MATH-500 audit:
+        self.assertTrue(verify_math_answer("$$\\boxed{5 \\text{ cm}}$$", "5"))
+        self.assertTrue(verify_math_answer("$$\\boxed{DE=\\sqrt{51}\\approx 7.14}$$", "\\sqrt{51}"))
+        self.assertTrue(verify_math_answer("$$\\boxed{w = 6 - 5i}$$", "6 - 5i"))
+        self.assertTrue(verify_math_answer("$$\\boxed{\\$78}$$", "78"))
+        self.assertTrue(verify_math_answer("$$\\boxed{11\\sqrt{2}}$$", "11\\sqrt2"))
 
     def test_tool_verification(self) -> None:
         single_out = '<think>Need weather.</think>\n<tool_call>{"name": "get_weather", "arguments": {"city": "Sapporo", "units": "celsius"}}</tool_call>'
