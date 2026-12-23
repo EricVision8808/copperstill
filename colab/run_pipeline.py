@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from colab.server_utils import (
+    ensure_bf16_gguf,
     ensure_teacher_gguf,
     start_gguf_server,
     start_teacher_server,
@@ -73,6 +74,50 @@ def _render_benchmark_table(results_dir: Path, out_path: Path) -> None:
     print(f"[pipeline] Benchmark table saved to {out_path}")
 
 
+def _eval_bf16_via_server(
+    cfg: Dict[str, Any],
+    model_or_dir: str | Path,
+    llama_dir: Path,
+    out_gguf_path: Path,
+    output_dir: Path,
+    label: str,
+    max_tokens: int,
+    limit: Optional[int],
+    parallel: int = 16,
+    ctx_size: int = 65536,
+) -> Dict[str, Any]:
+    gguf_path = ensure_bf16_gguf(
+        hf_model_or_dir=model_or_dir,
+        llama_cpp_dir=llama_dir,
+        out_gguf_path=out_gguf_path,
+        cache_dir=out_gguf_path.parent / "hf_downloads",
+    )
+    proc = start_gguf_server(
+        llama_cpp_dir=llama_dir,
+        model_path=gguf_path,
+        port=cfg["server"]["port"],
+        ctx_size=ctx_size,
+        parallel=parallel,
+        gpu_layers=cfg["server"]["gpu_layers"],
+        log_path=output_dir.parent.parent / "logs" / f"{output_dir.name}.log",
+    )
+    try:
+        return run_eval(
+            benchmarks=cfg["eval"]["benchmarks"],
+            output_dir=output_dir,
+            base_url=f"http://{cfg['server']['host']}:{cfg['server']['port']}/v1",
+            model_name=label,
+            temperature=cfg["eval"]["student_sampling"]["temperature"],
+            top_p=cfg["eval"]["student_sampling"]["top_p"],
+            top_k=cfg["eval"]["student_sampling"].get("top_k", 20),
+            max_tokens=max_tokens,
+            concurrency=parallel,
+            limit=limit,
+        )
+    finally:
+        stop_server(proc)
+
+
 def run_phase1(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool) -> None:
     print("\n================ PHASE 1: LOCK & BASELINES ================")
     eval_cfg = cfg["eval"]
@@ -115,6 +160,7 @@ def run_phase1(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
                 model_name=cfg["models"]["teacher_model"],
                 temperature=eval_cfg["teacher_sampling"]["temperature"],
                 top_p=eval_cfg["teacher_sampling"]["top_p"],
+                top_k=eval_cfg["teacher_sampling"].get("top_k", 20),
                 max_tokens=eval_cfg["max_tokens"],
                 concurrency=eval_cfg["concurrency"],
                 limit=limit,
@@ -124,14 +170,17 @@ def run_phase1(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
 
     base_summary_path = results_dir / "eval_student_base" / "summary.json"
     if not base_summary_path.exists():
-        run_eval(
-            benchmarks=eval_cfg["benchmarks"],
+        _eval_bf16_via_server(
+            cfg=cfg,
+            model_or_dir=cfg["models"]["student_model"],
+            llama_dir=llama_dir,
+            out_gguf_path=work_dir / "gguf" / "student_base_BF16.gguf",
             output_dir=results_dir / "eval_student_base",
-            hf_model=cfg["models"]["student_model"],
-            temperature=eval_cfg["student_sampling"]["temperature"],
-            top_p=eval_cfg["student_sampling"]["top_p"],
+            label=cfg["models"]["student_model"],
             max_tokens=eval_cfg["max_tokens"],
             limit=limit,
+            parallel=16,
+            ctx_size=65536,
         )
 
     _render_benchmark_table(results_dir, results_dir / "benchmark_table.md")
@@ -195,7 +244,7 @@ def run_phase2(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
     return sft_path
 
 
-def run_phase3(cfg: Dict[str, Any], work_dir: Path, smoke: bool, start_time_s: float) -> Path:
+def run_phase3(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool, start_time_s: float) -> Path:
     print("\n================ PHASE 3: ITERATIVE TRAINING ================")
     results_dir = work_dir / "results"
     ckpt_dir = work_dir / "checkpoints"
@@ -238,14 +287,17 @@ def run_phase3(cfg: Dict[str, Any], work_dir: Path, smoke: bool, start_time_s: f
             max_steps=3 if smoke else -1,
             optimizer=str(sft_cfg["optimizer"]),
         )
-        sft_eval = run_eval(
-            benchmarks=cfg["eval"]["benchmarks"],
+        sft_eval = _eval_bf16_via_server(
+            cfg=cfg,
+            model_or_dir=sft_out,
+            llama_dir=llama_dir,
+            out_gguf_path=work_dir / "gguf" / f"round{r}_sft_BF16.gguf",
             output_dir=results_dir / f"eval_r{r}_sft",
-            hf_model=str(sft_out),
-            temperature=cfg["eval"]["student_sampling"]["temperature"],
-            top_p=cfg["eval"]["student_sampling"]["top_p"],
+            label=f"round{r}_sft",
             max_tokens=1024 if smoke else cfg["eval"]["max_tokens"],
             limit=limit,
+            parallel=16,
+            ctx_size=65536,
         )
         promote, reason = should_promote_checkpoint(sft_eval, best_summary, cfg["iteration"]["max_regression_pts"])
         append_round_history(results_dir / "rounds_history.json", {"round": r, "stage": "sft", "promoted": promote, "reason": reason, "macro_avg_pct": sft_eval["macro_avg_pct"]})
@@ -285,14 +337,17 @@ def run_phase3(cfg: Dict[str, Any], work_dir: Path, smoke: bool, start_time_s: f
             chunk_size=int(rl_cfg["logprob_chunk_size"]),
             concise_think_tokens=int(rl_cfg["concise_think_tokens"]),
         )
-        rl_eval = run_eval(
-            benchmarks=cfg["eval"]["benchmarks"],
+        rl_eval = _eval_bf16_via_server(
+            cfg=cfg,
+            model_or_dir=rl_out,
+            llama_dir=llama_dir,
+            out_gguf_path=work_dir / "gguf" / f"round{r}_grpo_BF16.gguf",
             output_dir=results_dir / f"eval_r{r}_grpo",
-            hf_model=str(rl_out),
-            temperature=cfg["eval"]["student_sampling"]["temperature"],
-            top_p=cfg["eval"]["student_sampling"]["top_p"],
+            label=f"round{r}_grpo",
             max_tokens=1024 if smoke else cfg["eval"]["max_tokens"],
             limit=limit,
+            parallel=16,
+            ctx_size=65536,
         )
         promote, reason = should_promote_checkpoint(rl_eval, best_summary, cfg["iteration"]["max_regression_pts"])
         append_round_history(results_dir / "rounds_history.json", {"round": r, "stage": "grpo", "promoted": promote, "reason": reason, "macro_avg_pct": rl_eval["macro_avg_pct"]})
@@ -381,7 +436,7 @@ def main() -> None:
         run_phase2(cfg, args.work_dir, args.llama_cpp_dir, args.smoke, round_idx=1)
     best_model = None
     if args.phase in ("3", "all"):
-        best_model = run_phase3(cfg, args.work_dir, args.smoke, start_time_s)
+        best_model = run_phase3(cfg, args.work_dir, args.llama_cpp_dir, args.smoke, start_time_s)
     if args.phase in ("4", "all"):
         run_phase4(cfg, args.work_dir, args.llama_cpp_dir, args.smoke, best_model_path=best_model)
 

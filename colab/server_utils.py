@@ -1,15 +1,16 @@
-"""Lifecycle helpers for running Qwen4-35B-A3B teacher and quantized student via llama-server."""
+"""Lifecycle helpers for running Qwen4-35B-A3B teacher and BF16/quantized student via llama-server."""
 
 from __future__ import annotations
 
 import os
 import signal
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 
 def _wait_for_health(host: str, port: int, timeout_s: int = 300, proc: Optional[subprocess.Popen] = None) -> None:
@@ -27,6 +28,20 @@ def _wait_for_health(host: str, port: int, timeout_s: int = 300, proc: Optional[
             pass
         time.sleep(2.0)
     raise TimeoutError(f"llama-server did not become healthy within {timeout_s}s at {url}")
+
+
+def _get_server_help(binary: Path) -> str:
+    try:
+        proc = subprocess.run([str(binary), "--help"], capture_output=True, text=True, timeout=15)
+        return (proc.stdout or "") + "\n" + (proc.stderr or "")
+    except Exception:
+        return ""
+
+
+def _flash_attn_args(help_text: str) -> List[str]:
+    if "-fa" in help_text or "--flash-attn" in help_text:
+        return ["-fa", "on"]
+    return []
 
 
 def ensure_teacher_gguf(
@@ -52,6 +67,42 @@ def ensure_teacher_gguf(
     return shards[0]
 
 
+def ensure_bf16_gguf(
+    hf_model_or_dir: str | Path,
+    llama_cpp_dir: Path,
+    out_gguf_path: Path,
+    cache_dir: Optional[Path] = None,
+) -> Path:
+    """Ensure a lossless BF16 GGUF exists for a HF repo ID or local checkpoint directory."""
+    if out_gguf_path.exists() and out_gguf_path.stat().st_size > 1_000_000_000:
+        print(f"[server] Reusing existing BF16 GGUF: {out_gguf_path} ({out_gguf_path.stat().st_size/1e9:.2f} GB)")
+        return out_gguf_path
+
+    model_str = str(hf_model_or_dir)
+    local_dir = Path(model_str)
+    if not local_dir.exists():
+        from huggingface_hub import snapshot_download
+
+        dl_base = cache_dir or (out_gguf_path.parent / "hf_downloads")
+        local_dir = dl_base / model_str.replace("/", "__")
+        local_dir.mkdir(parents=True, exist_ok=True)
+        print(f"[server] Downloading {model_str} to {local_dir}...")
+        snapshot_download(repo_id=model_str, local_dir=str(local_dir))
+
+    converter = llama_cpp_dir / "convert_hf_to_gguf.py"
+    if not converter.exists():
+        raise FileNotFoundError(f"llama.cpp converter not found: {converter}")
+
+    out_gguf_path.parent.mkdir(parents=True, exist_ok=True)
+    print(f"[server] Converting {local_dir} -> {out_gguf_path} (lossless BF16)...")
+    subprocess.run(
+        [sys.executable, str(converter), str(local_dir), "--outtype", "bf16", "--outfile", str(out_gguf_path)],
+        check=True,
+    )
+    print(f"[server] Created BF16 GGUF: {out_gguf_path} ({out_gguf_path.stat().st_size/1e9:.2f} GB)")
+    return out_gguf_path
+
+
 def start_teacher_server(
     llama_cpp_dir: Path,
     model_path: Path,
@@ -61,13 +112,14 @@ def start_teacher_server(
     parallel: int = 8,
     gpu_layers: int = 99,
     log_path: Optional[Path] = None,
-    timeout_s: int = 360,
+    timeout_s: int = 420,
 ) -> subprocess.Popen:
-    """Launch llama-server for Qwen4-35B-A3B with CPU-RAM engram offload."""
+    """Launch llama-server for Qwen4-35B-A3B with CPU-RAM engram offload and Flash Attention."""
     binary = llama_cpp_dir / "build" / "bin" / "llama-server"
     if not binary.exists():
         raise FileNotFoundError(f"llama-server not found at {binary}")
 
+    help_text = _get_server_help(binary)
     cmd: List[str] = [
         str(binary),
         "--model",
@@ -82,10 +134,15 @@ def start_teacher_server(
         str(parallel),
         "-c",
         str(ctx_size),
-        "--load-mode",
-        "mmap",
-        "--lazy-mode",
-        "on",
+    ]
+    cmd.extend(_flash_attn_args(help_text))
+
+    if "--load-mode" in help_text:
+        cmd.extend(["--load-mode", "mmap"])
+    if "--lazy-mode" in help_text:
+        cmd.extend(["--lazy-mode", "on"])
+
+    cmd.extend([
         "-ot",
         "per_layer_token_embd=CPU",
         "--jinja",
@@ -97,7 +154,7 @@ def start_teacher_server(
         "20",
         "--min-p",
         "0.0",
-    ]
+    ])
     print(f"[server] Starting teacher llama-server: {' '.join(cmd)}")
     log_file = open(log_path, "w", encoding="utf-8") if log_path else subprocess.DEVNULL
     proc = subprocess.Popen(
@@ -119,17 +176,18 @@ def start_gguf_server(
     model_path: Path,
     host: str = "127.0.0.1",
     port: int = 8000,
-    ctx_size: int = 16384,
-    parallel: int = 4,
+    ctx_size: int = 65536,
+    parallel: int = 16,
     gpu_layers: int = 99,
     log_path: Optional[Path] = None,
-    timeout_s: int = 180,
+    timeout_s: int = 240,
 ) -> subprocess.Popen:
-    """Launch llama-server for student/quantized GGUF evaluation."""
+    """Launch llama-server for fast parallel student/quantized GGUF evaluation."""
     binary = llama_cpp_dir / "build" / "bin" / "llama-server"
     if not binary.exists():
         raise FileNotFoundError(f"llama-server not found at {binary}")
 
+    help_text = _get_server_help(binary)
     cmd: List[str] = [
         str(binary),
         "--model",
@@ -144,8 +202,10 @@ def start_gguf_server(
         str(parallel),
         "-c",
         str(ctx_size),
-        "--jinja",
     ]
+    cmd.extend(_flash_attn_args(help_text))
+    cmd.append("--jinja")
+
     print(f"[server] Starting GGUF llama-server: {' '.join(cmd)}")
     log_file = open(log_path, "w", encoding="utf-8") if log_path else subprocess.DEVNULL
     proc = subprocess.Popen(
