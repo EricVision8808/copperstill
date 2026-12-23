@@ -1,0 +1,54 @@
+# Secrets & authentication (NEVER commit)
+.env
+.env.*
+*.key
+*.pem
+*token*
+*secret*
+*credentials*
+adc.json
+pending_oauth.json
+.colab/
+
+# Model weights, checkpoints, and llama.cpp build artifacts
+checkpoints/
+models/
+gguf/
+llama.cpp/
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Raw / generated datasets and raw evaluation outputs
+data/raw/
+data/prompts/
+data/trajectories/
+data/sft_*.jsonl
+data/failed_prompts_*.jsonl
+data/rejection_stats_*.json
+data/dedup_audit.json
+results/raw/
+eval/locked_fingerprints.json.gz
+
+# Experiment tracking & caches
+.cache/
+wandb/
+mlruns/
+.hf_cache/
+
+# Python / OS / Logs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+*.log
+*.tmp

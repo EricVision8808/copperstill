@@ -1,0 +1,155 @@
+project: copperstill
+version: "0.1.0"
+
+models:
+  student_model: "Qwen/Qwen3.5-4B"
+  fallback_base_model: "Qwen/Qwen3.5-4B-Base"
+  teacher_model: "Qwen/Qwen4-35B-A3B"
+  teacher_gguf_repo: "unsloth/Qwen4-35B-A3B-GGUF"
+  teacher_gguf_quant: "UD-Q6_K_XL"
+  teacher_gguf_fallback_quant: "UD-Q4_K_XL"
+
+budget:
+  max_gpu_hours: 12.0
+  early_stop_fraction: 0.80
+  max_api_spend_usd: 30.0
+  local_teacher_api_spend_usd: 0.0
+
+publishing:
+  skip_hf: true
+  hf_namespace: ""
+  github_repo: "EricVision8808/copperstill"
+
+server:
+  host: "127.0.0.1"
+  port: 8000
+  ctx_size: 32768
+  parallel: 8
+  gpu_layers: 99
+  extra_flags:
+    - "--load-mode"
+    - "mmap"
+    - "-ot"
+    - "per_layer_token_embd=CPU"
+    - "--jinja"
+
+eval:
+  benchmarks:
+    - "humaneval_plus"
+    - "mbpp_plus"
+    - "math500"
+    - "gsm8k"
+    - "tool_eval_50"
+  tool_eval_path: "eval/tool_eval_50.jsonl"
+  manifest_path: "eval/locked_benchmarks_manifest.json"
+  fingerprints_path: "eval/locked_fingerprints.json.gz"
+  max_tokens: 4096
+  concurrency: 8
+  teacher_sampling:
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+    enable_thinking: true
+  student_sampling:
+    temperature: 0.6
+    top_p: 0.95
+    top_k: 20
+    enable_thinking: true
+
+distillation:
+  prompt_counts:
+    coding: 1500
+    math: 1500
+    tool_use: 1000
+  smoke_prompt_counts:
+    coding: 20
+    math: 20
+    tool_use: 15
+  sources:
+    coding:
+      - name: "TIGER-Lab/AceCode-87K"
+        license: "mit"
+        split: "train"
+    math:
+      - name: "open-r1/OpenR1-Math-220k"
+        license: "apache-2.0"
+        split: "train"
+    tool_use:
+      - name: "interstellarninja/hermes_reasoning_tool_use"
+        license: "apache-2.0"
+        split: "train"
+      - name: "NousResearch/hermes-function-calling-v1"
+        license: "apache-2.0"
+        split: "train"
+  dedup:
+    ngram_size: 8
+    max_containment: 0.25
+    max_consecutive_ngram_hits: 3
+  teacher_max_tokens: 4096
+  max_samples_per_prompt: 1
+
+sft:
+  full_finetune: true
+  use_base: false
+  use_lora: false
+  optimizer: "adamw_8bit"
+  learning_rate: 1.5e-5
+  lora_learning_rate: 1.5e-4
+  lr_scheduler: "cosine"
+  warmup_ratio: 0.05
+  weight_decay: 0.01
+  num_epochs: 2
+  per_device_batch_size: 1
+  gradient_accumulation_steps: 16
+  max_seq_len: 4096
+  gradient_checkpointing: true
+  bf16: true
+  lora_r: 64
+  lora_alpha: 128
+  lora_dropout: 0.05
+  lora_target_modules:
+    - "in_proj_qkv"
+    - "in_proj_z"
+    - "in_proj_b"
+    - "in_proj_a"
+    - "out_proj"
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+rl:
+  method: "grpo"
+  lora_r: 32
+  lora_alpha: 64
+  lora_dropout: 0.05
+  learning_rate: 5.0e-6
+  group_size: 4
+  kl_coef: 0.04
+  clip_eps: 0.2
+  logprob_chunk_size: 256
+  max_new_tokens: 2048
+  temperature: 0.8
+  top_p: 0.95
+  max_steps: 200
+  grad_accum_steps: 4
+  concise_think_tokens: 1500
+  rewards:
+    correct: 1.0
+    concise_bonus: 0.1
+    loop_penalty: -0.5
+
+iteration:
+  max_rounds: 3
+  max_regression_pts: 2.0
+
+quantize:
+  formats:
+    - "Q4_K_M"
+    - "Q6_K"
+    - "Q8_0"
+  max_q4_gb: 3.5
+  sanity_eval_limit: 100
