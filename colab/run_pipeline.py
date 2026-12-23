@@ -83,9 +83,11 @@ def _eval_bf16_via_server(
     label: str,
     max_tokens: int,
     limit: Optional[int],
-    parallel: int = 16,
-    ctx_size: int = 65536,
+    parallel: Optional[int] = None,
+    ctx_size: Optional[int] = None,
 ) -> Dict[str, Any]:
+    s_par = int(parallel if parallel is not None else cfg["server"].get("student_parallel", 48))
+    s_ctx = int(ctx_size if ctx_size is not None else cfg["server"].get("student_ctx_size", 196608))
     gguf_path = ensure_bf16_gguf(
         hf_model_or_dir=model_or_dir,
         llama_cpp_dir=llama_dir,
@@ -96,8 +98,8 @@ def _eval_bf16_via_server(
         llama_cpp_dir=llama_dir,
         model_path=gguf_path,
         port=cfg["server"]["port"],
-        ctx_size=ctx_size,
-        parallel=parallel,
+        ctx_size=s_ctx,
+        parallel=s_par,
         gpu_layers=cfg["server"]["gpu_layers"],
         log_path=output_dir.parent.parent / "logs" / f"{output_dir.name}.log",
     )
@@ -111,7 +113,7 @@ def _eval_bf16_via_server(
             top_p=cfg["eval"]["student_sampling"]["top_p"],
             top_k=cfg["eval"]["student_sampling"].get("top_k", 20),
             max_tokens=max_tokens,
-            concurrency=parallel,
+            concurrency=s_par,
             limit=limit,
         )
     finally:
@@ -179,8 +181,6 @@ def run_phase1(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
             label=cfg["models"]["student_model"],
             max_tokens=eval_cfg["max_tokens"],
             limit=limit,
-            parallel=16,
-            ctx_size=65536,
         )
 
     _render_benchmark_table(results_dir, results_dir / "benchmark_table.md")
@@ -296,8 +296,6 @@ def run_phase3(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
             label=f"round{r}_sft",
             max_tokens=1024 if smoke else cfg["eval"]["max_tokens"],
             limit=limit,
-            parallel=16,
-            ctx_size=65536,
         )
         promote, reason = should_promote_checkpoint(sft_eval, best_summary, cfg["iteration"]["max_regression_pts"])
         append_round_history(results_dir / "rounds_history.json", {"round": r, "stage": "sft", "promoted": promote, "reason": reason, "macro_avg_pct": sft_eval["macro_avg_pct"]})
@@ -346,8 +344,6 @@ def run_phase3(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
             label=f"round{r}_grpo",
             max_tokens=1024 if smoke else cfg["eval"]["max_tokens"],
             limit=limit,
-            parallel=16,
-            ctx_size=65536,
         )
         promote, reason = should_promote_checkpoint(rl_eval, best_summary, cfg["iteration"]["max_regression_pts"])
         append_round_history(results_dir / "rounds_history.json", {"round": r, "stage": "grpo", "promoted": promote, "reason": reason, "macro_avg_pct": rl_eval["macro_avg_pct"]})
@@ -385,7 +381,17 @@ def run_phase4(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
 
     q4_path = Path(report["quants"]["Q4_K_M"]["path"])
     results_dir = work_dir / "results"
-    proc = start_gguf_server(llama_cpp_dir=llama_dir, model_path=q4_path, port=cfg["server"]["port"])
+    s_par = int(cfg["server"].get("student_parallel", 48))
+    s_ctx = int(cfg["server"].get("student_ctx_size", 196608))
+    proc = start_gguf_server(
+        llama_cpp_dir=llama_dir,
+        model_path=q4_path,
+        port=cfg["server"]["port"],
+        ctx_size=s_ctx,
+        parallel=s_par,
+        gpu_layers=cfg["server"]["gpu_layers"],
+        log_path=results_dir.parent / "logs" / "eval_q4_k_m.log",
+    )
     try:
         q4_summary = run_eval(
             benchmarks=cfg["eval"]["benchmarks"],
@@ -393,9 +399,11 @@ def run_phase4(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
             base_url=f"http://{cfg['server']['host']}:{cfg['server']['port']}/v1",
             model_name="copperstill-Q4_K_M",
             temperature=cfg["eval"]["student_sampling"]["temperature"],
+            top_p=cfg["eval"]["student_sampling"]["top_p"],
+            top_k=cfg["eval"]["student_sampling"].get("top_k", 20),
             max_tokens=1024 if smoke else cfg["eval"]["max_tokens"],
-            concurrency=4,
-            limit=10 if smoke else int(qcfg["sanity_eval_limit"]),
+            concurrency=s_par,
+            limit=10 if smoke else (None if int(qcfg["sanity_eval_limit"]) <= 0 else int(qcfg["sanity_eval_limit"])),
         )
         report["q4_sanity_eval"] = q4_summary
     finally:
