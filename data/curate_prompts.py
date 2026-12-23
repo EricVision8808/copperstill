@@ -37,8 +37,11 @@ def _extract_coding_record(row: Dict[str, Any], idx: int) -> Optional[Dict[str, 
 
 def _extract_math_record(row: Dict[str, Any], idx: int) -> Optional[Dict[str, Any]]:
     prompt = row.get("problem") or row.get("question") or ""
-    answer = row.get("answer") or ""
-    if not str(prompt).strip() or not str(answer).strip():
+    answer = str(row.get("answer") or "").strip()
+    if not str(prompt).strip() or not answer:
+        return None
+    # Skip messy multi-variable or unit-corrupted answers that hurt symbolic verifier yield.
+    if len(answer) > 40 or "\\mathrm" in answer or "=" in answer or "," in answer:
         return None
     return {
         "id": f"math_{idx:05d}",
@@ -47,7 +50,7 @@ def _extract_math_record(row: Dict[str, Any], idx: int) -> Optional[Dict[str, An
         "license": "apache-2.0",
         "system": "You are an expert mathematician. Solve step by step and wrap your final answer in \\boxed{...}.",
         "prompt": str(prompt).strip(),
-        "gold_answer": str(answer).strip(),
+        "gold_answer": answer,
     }
 
 
@@ -62,8 +65,63 @@ def _parse_maybe_json(val: Any) -> Any:
     return None
 
 
+def _normalize_openai_tools(raw_tools: Any) -> List[Dict[str, Any]]:
+    """Ensure tool definitions use valid OpenAI function-calling schema."""
+    if not isinstance(raw_tools, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for t in raw_tools:
+        if not isinstance(t, dict):
+            continue
+        if t.get("type") == "function" and isinstance(t.get("function"), dict):
+            out.append(t)
+            continue
+        if "name" in t:
+            params = t.get("parameters")
+            if isinstance(params, dict) and params.get("type") == "object" and "properties" in params:
+                schema = params
+            elif isinstance(params, dict):
+                props = {}
+                req = []
+                for pk, pv in params.items():
+                    if isinstance(pv, dict):
+                        ptype = str(pv.get("type", "string")).split(",")[0].strip().lower()
+                        if ptype in ("int", "integer"):
+                            ptype = "integer"
+                        elif ptype in ("float", "number"):
+                            ptype = "number"
+                        elif ptype in ("bool", "boolean"):
+                            ptype = "boolean"
+                        elif ptype in ("list", "array"):
+                            ptype = "array"
+                        elif ptype in ("dict", "object"):
+                            ptype = "object"
+                        else:
+                            ptype = "string"
+                        props[pk] = {
+                            "type": ptype,
+                            "description": str(pv.get("description", "")),
+                        }
+                        if "optional" not in str(pv.get("type", "")).lower():
+                            req.append(pk)
+                schema = {"type": "object", "properties": props, "required": req}
+            else:
+                schema = {"type": "object", "properties": {}}
+            out.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": str(t["name"]),
+                        "description": str(t.get("description", "")),
+                        "parameters": schema,
+                    },
+                }
+            )
+    return out
+
+
 def _extract_tool_record(row: Dict[str, Any], source: str, idx: int) -> Optional[Dict[str, Any]]:
-    tools = _parse_maybe_json(row.get("tools"))
+    tools = _normalize_openai_tools(_parse_maybe_json(row.get("tools")))
     messages = _parse_maybe_json(row.get("conversations") or row.get("messages"))
     if not isinstance(messages, list) or not messages:
         prompt = row.get("prompt") or row.get("query") or ""
@@ -86,7 +144,7 @@ def _extract_tool_record(row: Dict[str, Any], source: str, idx: int) -> Optional
                 user_text = str(content)
             norm_msgs.append({"role": role, "content": str(content)})
         elif role in ("system",):
-            norm_msgs.append({"role": "system", "content": str(content)})
+            continue
         elif role in ("gpt", "assistant"):
             if "<tool_call>" in str(content) and not expected_calls:
                 from eval.verifiers import parse_tool_calls
@@ -101,7 +159,7 @@ def _extract_tool_record(row: Dict[str, Any], source: str, idx: int) -> Optional
                         expected_calls.append({"name": fn["name"], "required_args": args})
             break
 
-    if not user_text.strip() or not isinstance(tools, list) or not tools:
+    if not user_text.strip() or not tools:
         return None
     if not expected_calls:
         return None
@@ -135,21 +193,25 @@ def curate_domain(
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     sources = {
-        "coding": [("TIGER-Lab/AceCode-87K", "train")],
-        "math": [("open-r1/OpenR1-Math-220k", "train")],
+        "coding": [("TIGER-Lab/AceCode-87K", None, "train")],
+        "math": [("open-r1/OpenR1-Math-220k", None, "train")],
         "tool_use": [
-            ("interstellarninja/hermes_reasoning_tool_use", "train"),
-            ("NousResearch/hermes-function-calling-v1", "train"),
+            ("NousResearch/hermes-function-calling-v1", "func_calling_singleturn", "train"),
+            ("interstellarninja/hermes_reasoning_tool_use", None, "train"),
         ],
     }[domain]
 
     with open(output_path, "w", encoding="utf-8") as fout:
-        for repo_id, split in sources:
+        for repo_id, config_name, split in sources:
             if stats["accepted"] >= target_count:
                 break
-            print(f"[curate] Streaming {domain} prompts from {repo_id} ({split})...")
+            print(f"[curate] Streaming {domain} prompts from {repo_id} (config={config_name}, split={split})...")
             try:
-                ds = load_dataset(repo_id, split=split, streaming=True)
+                ds = (
+                    load_dataset(repo_id, config_name, split=split, streaming=True)
+                    if config_name
+                    else load_dataset(repo_id, split=split, streaming=True)
+                )
             except Exception as exc:
                 print(f"[curate] Warning: failed to stream {repo_id}: {exc}")
                 continue
@@ -178,7 +240,6 @@ def curate_domain(
                 fout.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 stats["accepted"] += 1
 
-                # Guard against infinite scans if dataset schema drifts
                 if stats["scanned"] >= max(5000, target_count * 25):
                     break
 
