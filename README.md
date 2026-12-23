@@ -12,18 +12,18 @@ Phase 4: Merge -> convert_hf_to_gguf.py -> Quantize Q4_K_M (<3.5 GB), Q6_K, Q8_0
 ```
 
 ### Key Qwen3.5 / Qwen4 Engineering Details
-- **Zero teacher API cost on Colab A100 High-RAM:** Serves `unsloth/Qwen4-35B-A3B-GGUF:UD-Q6_K_XL` (30.45 GB GPU weights + 21.76 GB Q8_0 n-gram/engram table offloaded to host RAM via `-ot per_layer_token_embd=CPU`) using `llama-server` built for CUDA `sm_80`.
+- **Zero teacher API cost on Colab A100 High-RAM:** Serves `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL` (~36.2 GB split GGUF with `per_layer_token_embd=CPU` engram table offload into host RAM) using `llama-server` built for CUDA `sm_80` with `--backend-sampling` (**2–3× faster** throughput vs CPU sampling).
 - **Correct checkpoint class:** Always loads/saves student weights as `Qwen3_5ForConditionalGeneration` (preserving `model.language_model.layers.*` and `model.visual.*`) for full `vLLM` and `llama.cpp` GGUF conversion compatibility.
 - **Avoids `trl#6483`:** Uses `transformers.Trainer` directly with assistant-only loss masking (`-100` on prompt tokens).
 - **Hybrid DeltaNet + Attention LoRA:** Targets both Gated DeltaNet (`in_proj_qkv`, `in_proj_z`, `in_proj_b`, `in_proj_a`, `out_proj`) and standard attention/MLP projections when using LoRA (SFT fallback or GRPO).
 - **Memory-safe 248K-vocab GRPO:** Computes token log-softmax in 256-token chunks and reuses the frozen SFT checkpoint via `model.disable_adapter()`.
 
-## Benchmark Results *(pending live Colab A100 run)*
+## Benchmark Results *(Phase 1 baselines locked; training in progress)*
 
 | Model | HumanEval+ | MBPP+ | MATH-500 | GSM8K | tool_eval_50 | Macro Avg | Size (GB) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `Qwen/Qwen4-35B-A3B` (teacher, UD-Q6_K_XL) | — | — | — | — | — | — | 52.2 GB (split) |
-| `Qwen/Qwen3.5-4B` (student base, BF16) | — | — | — | — | — | — | 9.3 GB |
+| `Qwen/Qwen4-35B-A3B` (teacher, UD-Q4_K_XL) | 90.2% | 73.3% | 88.8% | 93.4% | 100.0% | 89.1% | 36.2 GB (split) |
+| `Qwen/Qwen3.5-4B` (student base, BF16) | 87.2% | 70.9% | 36.6% | 70.9% | 100.0% | 73.1% | 8.7 GB (GGUF) |
 | `copperstill` (BF16) | — | — | — | — | — | — | ~9.3 GB |
 | `copperstill` (`Q4_K_M` GGUF) | — | — | — | — | — | — | < 3.5 GB |
 

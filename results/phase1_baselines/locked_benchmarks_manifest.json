@@ -1,0 +1,44 @@
+{
+  "locked_at_utc": "2026-12-23T17:31:27.485288+00:00",
+  "ngram_size": 8,
+  "max_containment": 0.25,
+  "max_consecutive_ngram_hits": 3,
+  "benchmarks": {
+    "tool_eval_50": {
+      "source": "/content/copperstill/eval/tool_eval_50.jsonl",
+      "count": 50,
+      "sha256": "bd454719c346ba2bf0225a60e90a5ee1f89ad2f646a993233a7b851d226bcde2"
+    },
+    "humaneval_plus": {
+      "source": "evalplus/humanevalplus",
+      "config": null,
+      "split": "test",
+      "count": 164,
+      "sha256": "860b6b81460c770215dc8349a8b551b9e8d7e4303efd4bd5adbd24d32200aa17"
+    },
+    "mbpp_plus": {
+      "source": "evalplus/mbppplus",
+      "config": null,
+      "split": "test",
+      "count": 378,
+      "sha256": "59f356781701b91e3f7f40688c3026d15dff86e18313a07dd6933f7797f04d7a"
+    },
+    "math500": {
+      "source": "HuggingFaceH4/MATH-500",
+      "config": null,
+      "split": "test",
+      "count": 500,
+      "sha256": "1a853755ee1c25d1dc89741abfbf499945ede2f2d87d8ddc458c2cf1dbc0f8b9"
+    },
+    "gsm8k": {
+      "source": "openai/gsm8k",
+      "config": "main",
+      "split": "test",
+      "count": 1319,
+      "sha256": "f39f84f9fbeccade2bf8a44377c2941acd319fd244e67a061305dc264696883e"
+    }
+  },
+  "fingerprints_path": "/content/copperstill/eval/locked_fingerprints.json.gz",
+  "exact_hash_count": 2408,
+  "ngram_hash_count": 83036
+}

@@ -35,9 +35,16 @@ def _extract_coding_record(row: Dict[str, Any], idx: int) -> Optional[Dict[str, 
     }
 
 
-def _extract_math_record(row: Dict[str, Any], idx: int) -> Optional[Dict[str, Any]]:
+def _extract_math_record(
+    row: Dict[str, Any],
+    idx: int,
+    source: str = "open-r1/OpenR1-Math-220k",
+    license_name: str = "apache-2.0",
+) -> Optional[Dict[str, Any]]:
     prompt = row.get("problem") or row.get("question") or ""
     answer = str(row.get("answer") or "").strip()
+    if "####" in answer:
+        answer = answer.split("####")[-1].strip()
     if not str(prompt).strip() or not answer:
         return None
     # Skip messy multi-variable or unit-corrupted answers that hurt symbolic verifier yield.
@@ -46,8 +53,8 @@ def _extract_math_record(row: Dict[str, Any], idx: int) -> Optional[Dict[str, An
     return {
         "id": f"math_{idx:05d}",
         "domain": "math",
-        "source": "open-r1/OpenR1-Math-220k",
-        "license": "apache-2.0",
+        "source": source,
+        "license": license_name,
         "system": "You are an expert mathematician. Solve step by step and wrap your final answer in \\boxed{...}.",
         "prompt": str(prompt).strip(),
         "gold_answer": answer,
@@ -193,19 +200,26 @@ def curate_domain(
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     sources = {
-        "coding": [("TIGER-Lab/AceCode-87K", None, "train")],
-        "math": [("open-r1/OpenR1-Math-220k", None, "train")],
+        "coding": [("TIGER-Lab/AceCode-87K", None, "train", "mit", target_count)],
+        "math": [
+            ("open-r1/OpenR1-Math-220k", None, "train", "apache-2.0", int(round(target_count * 0.67))),
+            ("openai/gsm8k", "main", "train", "mit", target_count),
+        ],
         "tool_use": [
-            ("NousResearch/hermes-function-calling-v1", "func_calling_singleturn", "train"),
-            ("interstellarninja/hermes_reasoning_tool_use", None, "train"),
+            ("NousResearch/hermes-function-calling-v1", "func_calling_singleturn", "train", "apache-2.0", target_count),
+            ("interstellarninja/hermes_reasoning_tool_use", None, "train", "apache-2.0", target_count),
         ],
     }[domain]
 
     with open(output_path, "w", encoding="utf-8") as fout:
-        for repo_id, config_name, split in sources:
+        for repo_id, config_name, split, license_name, source_cap in sources:
             if stats["accepted"] >= target_count:
                 break
-            print(f"[curate] Streaming {domain} prompts from {repo_id} (config={config_name}, split={split})...")
+            cap = min(target_count, int(source_cap))
+            if stats["accepted"] >= cap:
+                continue
+            src_scanned = 0
+            print(f"[curate] Streaming {domain} prompts from {repo_id} (config={config_name}, split={split}, cap={cap})...")
             try:
                 ds = (
                     load_dataset(repo_id, config_name, split=split, streaming=True)
@@ -217,14 +231,15 @@ def curate_domain(
                 continue
 
             for row in ds:
-                if stats["accepted"] >= target_count:
+                if stats["accepted"] >= cap:
                     break
                 stats["scanned"] += 1
+                src_scanned += 1
 
                 if domain == "coding":
                     rec = _extract_coding_record(row, stats["accepted"])
                 elif domain == "math":
-                    rec = _extract_math_record(row, stats["accepted"])
+                    rec = _extract_math_record(row, stats["accepted"], source=repo_id, license_name=license_name)
                 else:
                     rec = _extract_tool_record(row, repo_id, stats["accepted"])
 
@@ -240,7 +255,7 @@ def curate_domain(
                 fout.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 stats["accepted"] += 1
 
-                if stats["scanned"] >= max(5000, target_count * 25):
+                if src_scanned >= max(5000, target_count * 25):
                     break
 
     print(f"[curate] {domain}: accepted={stats['accepted']}/{target_count}, scanned={stats['scanned']}, dup_rejected={stats['rejected_dup']}")
