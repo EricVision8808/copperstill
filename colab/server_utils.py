@@ -113,6 +113,7 @@ def start_teacher_server(
     gpu_layers: int = 99,
     log_path: Optional[Path] = None,
     timeout_s: int = 420,
+    backend_sampling: bool = False,
 ) -> subprocess.Popen:
     """Launch llama-server for Qwen4-35B-A3B with CPU-RAM engram offload and Flash Attention."""
     binary = llama_cpp_dir / "build" / "bin" / "llama-server"
@@ -141,6 +142,8 @@ def start_teacher_server(
         cmd.extend(["--load-mode", "mmap"])
     if "--lazy-mode" in help_text:
         cmd.extend(["--lazy-mode", "on"])
+    if backend_sampling and ("--backend-sampling" in help_text or "-bs" in help_text):
+        cmd.append("--backend-sampling")
 
     cmd.extend([
         "-ot",
@@ -181,6 +184,7 @@ def start_gguf_server(
     gpu_layers: int = 99,
     log_path: Optional[Path] = None,
     timeout_s: int = 240,
+    backend_sampling: bool = False,
 ) -> subprocess.Popen:
     """Launch llama-server for fast parallel student/quantized GGUF evaluation."""
     binary = llama_cpp_dir / "build" / "bin" / "llama-server"
@@ -204,6 +208,8 @@ def start_gguf_server(
         str(ctx_size),
     ]
     cmd.extend(_flash_attn_args(help_text))
+    if backend_sampling and ("--backend-sampling" in help_text or "-bs" in help_text):
+        cmd.append("--backend-sampling")
     cmd.append("--jinja")
 
     print(f"[server] Starting GGUF llama-server: {' '.join(cmd)}")

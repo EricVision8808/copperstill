@@ -205,6 +205,14 @@ def run_sft(
 
     save_qwen35_checkpoint(model, tokenizer, str(output_dir))
 
+    import gc
+    import torch
+
+    del trainer, model
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     metrics = {
         "model_source": model_name,
         "use_lora": use_lora,

@@ -23,28 +23,29 @@ from eval.verifiers import (
 )
 
 
-def _format_assistant_response(rec: Dict[str, Any]) -> str:
+def _build_assistant_message(rec: Dict[str, Any], domain: str) -> Dict[str, Any] | None:
     content = (rec.get("teacher_response") or "").strip()
     thinking, final = strip_thinking(content)
-    api_tcs = rec.get("teacher_tool_calls") or []
-    if api_tcs and "<tool_call>" not in final:
-        tc_blocks = []
-        for tc in api_tcs:
-            fn = tc.get("function", tc)
-            args = fn.get("arguments", {})
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except json.JSONDecodeError:
-                    continue
-            tc_blocks.append(
-                "<tool_call>\n" + json.dumps({"name": fn["name"], "arguments": args}, ensure_ascii=False) + "\n</tool_call>"
-            )
-        final = ("\n".join(tc_blocks)).strip()
+    if domain == "tool_use":
+        tcs = parse_tool_calls(content, api_tool_calls=rec.get("teacher_tool_calls"))
+        if tcs:
+            return {
+                "role": "assistant",
+                "content": f"<think>\n{thinking}\n</think>" if thinking else "",
+                "tool_calls": [
+                    {"type": "function", "function": {"name": tc["name"], "arguments": tc["arguments"]}}
+                    for tc in tcs
+                ],
+            }
+        text = f"<think>\n{thinking}\n</think>\n{final}".strip() if thinking else final.strip()
+        if not (thinking or final):
+            return None
+        return {"role": "assistant", "content": text}
 
-    if thinking:
-        return f"<think>\n{thinking}\n</think>\n{final}".strip()
-    return final.strip()
+    if not (thinking or final):
+        return None
+    text = f"<think>\n{thinking}\n</think>\n{final}".strip() if thinking else final.strip()
+    return {"role": "assistant", "content": text}
 
 
 def filter_trajectories(
@@ -108,8 +109,8 @@ def filter_trajectories(
                         ffail.write(json.dumps({"id": rec.get("id"), "domain": domain, "reason": err}) + "\n")
                         continue
 
-                    assistant_text = _format_assistant_response(rec)
-                    if not assistant_text:
+                    assistant_msg = _build_assistant_message(rec, domain)
+                    if not assistant_msg:
                         dstat["rejected_error"] += 1
                         continue
 
@@ -122,7 +123,7 @@ def filter_trajectories(
                             {"role": "system", "content": rec.get("system", "You are a helpful assistant.")},
                             {"role": "user", "content": rec["prompt"]},
                         ]
-                    msgs.append({"role": "assistant", "content": assistant_text})
+                    msgs.append(assistant_msg)
 
                     sft_item: Dict[str, Any] = {
                         "id": rec["id"],

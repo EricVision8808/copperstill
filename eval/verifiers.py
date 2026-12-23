@@ -442,17 +442,30 @@ def parse_tool_calls(
         raw_block = raw_block.strip()
         try:
             obj = json.loads(raw_block)
-        except json.JSONDecodeError:
+            if isinstance(obj, dict) and "name" in obj:
+                args = obj.get("arguments", obj.get("parameters", {}))
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except json.JSONDecodeError:
+                        continue
+                if isinstance(args, dict):
+                    calls.append({"name": str(obj["name"]), "arguments": args})
             continue
-        if isinstance(obj, dict) and "name" in obj:
-            args = obj.get("arguments", obj.get("parameters", {}))
-            if isinstance(args, str):
+        except json.JSONDecodeError:
+            pass
+
+        # Fallback: Qwen3.5 native XML format: <function=name><parameter=k>v</parameter></function>
+        for fn_name, fn_body in re.findall(r"<function=([^>\s]+)>([\s\S]*?)</function>", raw_block, flags=re.IGNORECASE):
+            args_dict: Dict[str, Any] = {}
+            for pk, pv in re.findall(r"<parameter=([^>\s]+)>([\s\S]*?)</parameter>", fn_body, flags=re.IGNORECASE):
+                val_str = pv.strip()
                 try:
-                    args = json.loads(args)
+                    val: Any = json.loads(val_str)
                 except json.JSONDecodeError:
-                    continue
-            if isinstance(args, dict):
-                calls.append({"name": str(obj["name"]), "arguments": args})
+                    val = val_str
+                args_dict[pk.strip()] = val
+            calls.append({"name": fn_name.strip(), "arguments": args_dict})
     return calls
 
 

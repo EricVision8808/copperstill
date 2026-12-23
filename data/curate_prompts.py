@@ -169,7 +169,7 @@ def _extract_tool_record(row: Dict[str, Any], source: str, idx: int) -> Optional
         "domain": "tool_use",
         "source": source,
         "license": "apache-2.0",
-        "system": "You are a helpful assistant with access to tools. Think carefully and emit valid <tool_call>{...}</tool_call> JSON calls.",
+        "system": "You are a helpful assistant with access to tools. Think carefully and call the appropriate tool(s) when needed.",
         "prompt": user_text.strip(),
         "messages": norm_msgs,
         "tools": tools,

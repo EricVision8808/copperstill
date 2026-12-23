@@ -102,6 +102,7 @@ def _eval_bf16_via_server(
         parallel=s_par,
         gpu_layers=cfg["server"]["gpu_layers"],
         log_path=output_dir.parent.parent / "logs" / f"{output_dir.name}.log",
+        backend_sampling=bool(cfg["server"].get("backend_sampling", False)),
     )
     try:
         return run_eval(
@@ -153,6 +154,7 @@ def run_phase1(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
             parallel=cfg["server"]["parallel"],
             gpu_layers=cfg["server"]["gpu_layers"],
             log_path=work_dir / "logs" / "teacher_eval.log",
+            backend_sampling=bool(cfg["server"].get("backend_sampling", False)),
         )
         try:
             run_eval(
@@ -219,6 +221,7 @@ def run_phase2(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
         parallel=cfg["server"]["parallel"],
         gpu_layers=cfg["server"]["gpu_layers"],
         log_path=work_dir / "logs" / f"teacher_gen_r{round_idx}.log",
+        backend_sampling=bool(cfg["server"].get("backend_sampling", False)),
     )
     try:
         for dom in target_domains:
@@ -230,6 +233,7 @@ def run_phase2(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
                 api_key="EMPTY",
                 temperature=cfg["eval"]["teacher_sampling"]["temperature"],
                 top_p=cfg["eval"]["teacher_sampling"]["top_p"],
+                top_k=cfg["eval"]["teacher_sampling"].get("top_k", 20),
                 max_tokens=cfg["distillation"]["teacher_max_tokens"],
                 concurrency=cfg["server"]["parallel"],
             )
@@ -247,18 +251,34 @@ def run_phase2(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
     return sft_path
 
 
-def run_phase3(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool, start_time_s: float) -> Path:
+def run_phase3(
+    cfg: Dict[str, Any],
+    work_dir: Path,
+    llama_dir: Path,
+    smoke: bool,
+    start_time_s: float,
+    start_round: int = 1,
+    max_rounds_override: Optional[int] = None,
+) -> Path:
     print("\n================ PHASE 3: ITERATIVE TRAINING ================")
     results_dir = work_dir / "results"
     ckpt_dir = work_dir / "checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
     limit = 10 if smoke else None
-    max_rounds = 1 if smoke else int(cfg["iteration"]["max_rounds"])
+    max_rounds = 1 if smoke else int(max_rounds_override if max_rounds_override is not None else cfg["iteration"]["max_rounds"])
 
-    best_summary_path = results_dir / "eval_student_base" / "summary.json"
+    best_summary_path = results_dir / "eval_best_bf16" / "summary.json"
+    if not best_summary_path.exists():
+        best_summary_path = results_dir / "eval_student_base" / "summary.json"
     best_summary = json.loads(best_summary_path.read_text(encoding="utf-8")) if best_summary_path.exists() else {"macro_avg_pct": 0.0, "benchmarks": {}}
-    best_model_path = Path(cfg["models"]["student_model"])
 
-    for r in range(1, max_rounds + 1):
+    best_ptr = ckpt_dir / "best_model_path.txt"
+    if best_ptr.exists() and best_ptr.read_text(encoding="utf-8").strip():
+        best_model_path = Path(best_ptr.read_text(encoding="utf-8").strip())
+    else:
+        best_model_path = Path(cfg["models"]["student_model"])
+
+    for r in range(start_round, max_rounds + 1):
         ok_budget, elapsed_h = check_budget_remaining(
             start_time_s,
             max_gpu_hours=cfg["budget"]["max_gpu_hours"],
@@ -273,42 +293,62 @@ def run_phase3(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
             sft_data = work_dir / "data" / "sft_round1.jsonl"
 
         sft_out = ckpt_dir / f"round{r}_sft"
-        sft_cfg = cfg["sft"]
-        run_sft(
-            data_path=sft_data,
-            output_dir=sft_out,
-            model_name=str(best_model_path),
-            use_base=bool(sft_cfg["use_base"]),
-            use_lora=bool(sft_cfg["use_lora"]),
-            lora_r=int(sft_cfg["lora_r"]),
-            lora_alpha=int(sft_cfg["lora_alpha"]),
-            learning_rate=float(sft_cfg["lora_learning_rate"] if sft_cfg["use_lora"] else sft_cfg["learning_rate"]),
-            num_epochs=1.0 if smoke else float(sft_cfg["num_epochs"]),
-            batch_size=int(sft_cfg["per_device_batch_size"]),
-            grad_accum=2 if smoke else int(sft_cfg["gradient_accumulation_steps"]),
-            max_seq_len=1024 if smoke else int(sft_cfg["max_seq_len"]),
-            max_steps=3 if smoke else -1,
-            optimizer=str(sft_cfg["optimizer"]),
-        )
-        sft_eval = _eval_bf16_via_server(
-            cfg=cfg,
-            model_or_dir=sft_out,
-            llama_dir=llama_dir,
-            out_gguf_path=work_dir / "gguf" / f"round{r}_sft_BF16.gguf",
-            output_dir=results_dir / f"eval_r{r}_sft",
-            label=f"round{r}_sft",
-            max_tokens=1024 if smoke else cfg["eval"]["max_tokens"],
-            limit=limit,
-        )
-        promote, reason = should_promote_checkpoint(sft_eval, best_summary, cfg["iteration"]["max_regression_pts"])
-        append_round_history(results_dir / "rounds_history.json", {"round": r, "stage": "sft", "promoted": promote, "reason": reason, "macro_avg_pct": sft_eval["macro_avg_pct"]})
-        if promote:
-            best_summary = sft_eval
-            best_model_path = sft_out
-            (results_dir / "eval_best_bf16").mkdir(parents=True, exist_ok=True)
-            (results_dir / "eval_best_bf16" / "summary.json").write_text(json.dumps(best_summary, indent=2), encoding="utf-8")
+        sft_metrics_path = sft_out / "train_metrics.json"
+        if sft_metrics_path.exists():
+            print(f"[iter] Skipping round{r}_sft training (found {sft_metrics_path}).", flush=True)
+        else:
+            sft_cfg = cfg["sft"]
+            run_sft(
+                data_path=sft_data,
+                output_dir=sft_out,
+                model_name=str(best_model_path),
+                use_base=bool(sft_cfg["use_base"]),
+                use_lora=bool(sft_cfg["use_lora"]),
+                lora_r=int(sft_cfg["lora_r"]),
+                lora_alpha=int(sft_cfg["lora_alpha"]),
+                learning_rate=float(sft_cfg["lora_learning_rate"] if sft_cfg["use_lora"] else sft_cfg["learning_rate"]),
+                num_epochs=1.0 if smoke else float(sft_cfg["num_epochs"]),
+                batch_size=int(sft_cfg["per_device_batch_size"]),
+                grad_accum=2 if smoke else int(sft_cfg["gradient_accumulation_steps"]),
+                max_seq_len=1024 if smoke else int(sft_cfg["max_seq_len"]),
+                max_steps=3 if smoke else -1,
+                optimizer=str(sft_cfg["optimizer"]),
+            )
 
-        # Stage B: Verifiable GRPO on combined coding + math prompts
+        sft_eval_dir = results_dir / f"eval_r{r}_sft"
+        sft_eval_summary_path = sft_eval_dir / "summary.json"
+        if sft_eval_summary_path.exists():
+            print(f"[iter] Reusing cached {sft_eval_summary_path}.", flush=True)
+            sft_eval = json.loads(sft_eval_summary_path.read_text(encoding="utf-8"))
+        else:
+            sft_eval = _eval_bf16_via_server(
+                cfg=cfg,
+                model_or_dir=sft_out,
+                llama_dir=llama_dir,
+                out_gguf_path=work_dir / "gguf" / f"round{r}_sft_BF16.gguf",
+                output_dir=sft_eval_dir,
+                label=f"round{r}_sft",
+                max_tokens=1024 if smoke else cfg["eval"]["max_tokens"],
+                limit=limit,
+            )
+            promote, reason = should_promote_checkpoint(sft_eval, best_summary, cfg["iteration"]["max_regression_pts"])
+            append_round_history(results_dir / "rounds_history.json", {"round": r, "stage": "sft", "promoted": promote, "reason": reason, "macro_avg_pct": sft_eval["macro_avg_pct"]})
+            if promote:
+                best_summary = sft_eval
+                best_model_path = sft_out
+                (results_dir / "eval_best_bf16").mkdir(parents=True, exist_ok=True)
+                (results_dir / "eval_best_bf16" / "summary.json").write_text(json.dumps(best_summary, indent=2), encoding="utf-8")
+                best_ptr.write_text(str(best_model_path), encoding="utf-8")
+        if sft_eval_summary_path.exists():
+            promote, reason = should_promote_checkpoint(sft_eval, best_summary, cfg["iteration"]["max_regression_pts"])
+            if promote and str(best_model_path) != str(sft_out):
+                best_summary = sft_eval
+                best_model_path = sft_out
+                (results_dir / "eval_best_bf16").mkdir(parents=True, exist_ok=True)
+                (results_dir / "eval_best_bf16" / "summary.json").write_text(json.dumps(best_summary, indent=2), encoding="utf-8")
+                best_ptr.write_text(str(best_model_path), encoding="utf-8")
+
+        # Stage B: Verifiable GRPO on combined coding + math + tool_use prompts
         ok_budget, elapsed_h = check_budget_remaining(start_time_s, cfg["budget"]["max_gpu_hours"], cfg["budget"]["early_stop_fraction"])
         if not ok_budget:
             print(f"[iter] Stopping before GRPO at {elapsed_h:.2f}h (80% compute cap reached).")
@@ -322,43 +362,64 @@ def run_phase3(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
                     fout.write(p.read_text(encoding="utf-8"))
 
         rl_out = ckpt_dir / f"round{r}_grpo"
-        rl_cfg = cfg["rl"]
-        run_grpo(
-            prompts_path=grpo_prompts,
-            model_path=str(best_model_path),
-            output_dir=rl_out,
-            lora_r=int(rl_cfg["lora_r"]),
-            lora_alpha=int(rl_cfg["lora_alpha"]),
-            learning_rate=float(rl_cfg["learning_rate"]),
-            group_size=2 if smoke else int(rl_cfg["group_size"]),
-            kl_coef=float(rl_cfg["kl_coef"]),
-            max_new_tokens=512 if smoke else int(rl_cfg["max_new_tokens"]),
-            max_steps=4 if smoke else int(rl_cfg["max_steps"]),
-            grad_accum=2 if smoke else int(rl_cfg["grad_accum_steps"]),
-            chunk_size=int(rl_cfg["logprob_chunk_size"]),
-            concise_think_tokens=int(rl_cfg["concise_think_tokens"]),
-        )
-        rl_eval = _eval_bf16_via_server(
-            cfg=cfg,
-            model_or_dir=rl_out,
-            llama_dir=llama_dir,
-            out_gguf_path=work_dir / "gguf" / f"round{r}_grpo_BF16.gguf",
-            output_dir=results_dir / f"eval_r{r}_grpo",
-            label=f"round{r}_grpo",
-            max_tokens=1024 if smoke else cfg["eval"]["max_tokens"],
-            limit=limit,
-        )
-        promote, reason = should_promote_checkpoint(rl_eval, best_summary, cfg["iteration"]["max_regression_pts"])
-        append_round_history(results_dir / "rounds_history.json", {"round": r, "stage": "grpo", "promoted": promote, "reason": reason, "macro_avg_pct": rl_eval["macro_avg_pct"]})
-        if promote:
-            best_summary = rl_eval
-            best_model_path = rl_out
-            (results_dir / "eval_best_bf16" / "summary.json").write_text(json.dumps(best_summary, indent=2), encoding="utf-8")
+        rl_metrics_path = rl_out / "rl_metrics.json"
+        if rl_metrics_path.exists():
+            print(f"[iter] Skipping round{r}_grpo training (found {rl_metrics_path}).", flush=True)
+        else:
+            rl_cfg = cfg["rl"]
+            run_grpo(
+                prompts_path=grpo_prompts,
+                model_path=str(best_model_path),
+                output_dir=rl_out,
+                lora_r=int(rl_cfg["lora_r"]),
+                lora_alpha=int(rl_cfg["lora_alpha"]),
+                learning_rate=float(rl_cfg["learning_rate"]),
+                group_size=2 if smoke else int(rl_cfg["group_size"]),
+                kl_coef=float(rl_cfg["kl_coef"]),
+                max_new_tokens=512 if smoke else int(rl_cfg["max_new_tokens"]),
+                max_steps=4 if smoke else int(rl_cfg["max_steps"]),
+                grad_accum=2 if smoke else int(rl_cfg["grad_accum_steps"]),
+                chunk_size=int(rl_cfg["logprob_chunk_size"]),
+                concise_think_tokens=int(rl_cfg["concise_think_tokens"]),
+            )
+
+        rl_eval_dir = results_dir / f"eval_r{r}_grpo"
+        rl_eval_summary_path = rl_eval_dir / "summary.json"
+        if rl_eval_summary_path.exists():
+            print(f"[iter] Reusing cached {rl_eval_summary_path}.", flush=True)
+            rl_eval = json.loads(rl_eval_summary_path.read_text(encoding="utf-8"))
+        else:
+            rl_eval = _eval_bf16_via_server(
+                cfg=cfg,
+                model_or_dir=rl_out,
+                llama_dir=llama_dir,
+                out_gguf_path=work_dir / "gguf" / f"round{r}_grpo_BF16.gguf",
+                output_dir=rl_eval_dir,
+                label=f"round{r}_grpo",
+                max_tokens=1024 if smoke else cfg["eval"]["max_tokens"],
+                limit=limit,
+            )
+            promote, reason = should_promote_checkpoint(rl_eval, best_summary, cfg["iteration"]["max_regression_pts"])
+            append_round_history(results_dir / "rounds_history.json", {"round": r, "stage": "grpo", "promoted": promote, "reason": reason, "macro_avg_pct": rl_eval["macro_avg_pct"]})
+            if promote:
+                best_summary = rl_eval
+                best_model_path = rl_out
+                (results_dir / "eval_best_bf16").mkdir(parents=True, exist_ok=True)
+                (results_dir / "eval_best_bf16" / "summary.json").write_text(json.dumps(best_summary, indent=2), encoding="utf-8")
+                best_ptr.write_text(str(best_model_path), encoding="utf-8")
+        if rl_eval_summary_path.exists():
+            promote, reason = should_promote_checkpoint(rl_eval, best_summary, cfg["iteration"]["max_regression_pts"])
+            if promote and str(best_model_path) != str(rl_out):
+                best_summary = rl_eval
+                best_model_path = rl_out
+                (results_dir / "eval_best_bf16").mkdir(parents=True, exist_ok=True)
+                (results_dir / "eval_best_bf16" / "summary.json").write_text(json.dumps(best_summary, indent=2), encoding="utf-8")
+                best_ptr.write_text(str(best_model_path), encoding="utf-8")
 
         weak = identify_weakest_domains(best_summary)
         print(f"[iter] Round {r} complete. Best={best_model_path} ({best_summary.get('macro_avg_pct', 0):.2f}%). Weakest domains={weak}")
 
-    (ckpt_dir / "best_model_path.txt").write_text(str(best_model_path), encoding="utf-8")
+    best_ptr.write_text(str(best_model_path), encoding="utf-8")
     _render_benchmark_table(results_dir, results_dir / "benchmark_table.md")
     return best_model_path
 
@@ -394,6 +455,7 @@ def run_phase4(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
         parallel=s_par,
         gpu_layers=cfg["server"]["gpu_layers"],
         log_path=results_dir.parent / "logs" / "eval_q4_k_m.log",
+        backend_sampling=bool(cfg["server"].get("backend_sampling", False)),
     )
     try:
         q4_summary = run_eval(
@@ -430,6 +492,10 @@ def main() -> None:
     parser.add_argument("--skip-hf", action="store_true", default=True)
     parser.add_argument("--smoke", action="store_true", help="Run tiny fast end-to-end smoke validation.")
     parser.add_argument("--budget-hours", type=float, default=None)
+    parser.add_argument("--round", type=int, default=1, help="Distillation round index for --phase 2.")
+    parser.add_argument("--domains", nargs="+", default=None, help="Target domains for --phase 2.")
+    parser.add_argument("--start-round", type=int, default=1, help="Starting round for --phase 3.")
+    parser.add_argument("--max-rounds", type=int, default=None, help="Override max rounds for --phase 3.")
     args = parser.parse_args()
 
     cfg = _load_cfg(args.config)
@@ -444,10 +510,18 @@ def main() -> None:
     if args.phase in ("1", "all"):
         run_phase1(cfg, args.work_dir, args.llama_cpp_dir, args.smoke)
     if args.phase in ("2", "all"):
-        run_phase2(cfg, args.work_dir, args.llama_cpp_dir, args.smoke, round_idx=1)
+        run_phase2(cfg, args.work_dir, args.llama_cpp_dir, args.smoke, round_idx=args.round, domains=args.domains)
     best_model = None
     if args.phase in ("3", "all"):
-        best_model = run_phase3(cfg, args.work_dir, args.llama_cpp_dir, args.smoke, start_time_s)
+        best_model = run_phase3(
+            cfg,
+            args.work_dir,
+            args.llama_cpp_dir,
+            args.smoke,
+            start_time_s,
+            start_round=args.start_round,
+            max_rounds_override=args.max_rounds,
+        )
     if args.phase in ("4", "all"):
         run_phase4(cfg, args.work_dir, args.llama_cpp_dir, args.smoke, best_model_path=best_model)
 

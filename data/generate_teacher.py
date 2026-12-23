@@ -50,6 +50,7 @@ def generate_for_domain(
     api_key: str,
     temperature: float = 1.0,
     top_p: float = 0.95,
+    top_k: int | None = 20,
     max_tokens: int = 4096,
     concurrency: int = 8,
     limit: int | None = None,
@@ -68,15 +69,18 @@ def generate_for_domain(
 
     done_ids = _load_existing_ids(output_file)
     pending = [p for p in prompts if str(p["id"]) not in done_ids]
-    print(f"[teacher] {prompt_file.name}: total={len(prompts)}, resumed={len(done_ids)}, pending={len(pending)}")
+    print(f"[teacher] {prompt_file.name}: total={len(prompts)}, resumed={len(done_ids)}, pending={len(pending)}", flush=True)
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
-    client = OpenAI(base_url=base_url, api_key=api_key)
+    client = OpenAI(base_url=base_url, api_key=api_key, timeout=600.0)
     write_lock = threading.Lock()
     stats = {"generated": 0, "errors": 0, "completion_tokens": 0, "prompt_tokens": 0}
+    resumed_count = len(done_ids)
+    done_count = resumed_count
     t0 = time.time()
 
     def _run_one(rec: Dict[str, Any]) -> None:
+        nonlocal done_count
         messages = _build_messages(rec)
         kwargs: Dict[str, Any] = {
             "model": model,
@@ -85,6 +89,8 @@ def generate_for_domain(
             "top_p": top_p,
             "max_tokens": max_tokens,
         }
+        if top_k is not None:
+            kwargs["extra_body"] = {"top_k": top_k}
         if rec.get("tools"):
             kwargs["tools"] = rec["tools"]
             kwargs["tool_choice"] = "auto"
@@ -130,6 +136,18 @@ def generate_for_domain(
                 stats["generated"] += 1
                 stats["prompt_tokens"] += pt
                 stats["completion_tokens"] += ct
+                done_count += 1
+                if done_count % 25 == 0 or done_count == len(prompts):
+                    dt = max(1e-3, time.time() - t0)
+                    newly = done_count - resumed_count
+                    rate = newly / (dt / 60.0) if newly > 0 else 0.0
+                    tps = stats["completion_tokens"] / dt
+                    eta = (len(prompts) - done_count) / rate if rate > 0 else 0.0
+                    print(
+                        f"[teacher] {prompt_file.name} progress: {done_count}/{len(prompts)} | "
+                        f"{rate:.1f} items/min | {tps:.1f} tok/s | ETA {eta:.1f}m",
+                        flush=True,
+                    )
         except Exception as exc:
             out_rec = dict(rec)
             out_rec.update(
@@ -144,12 +162,24 @@ def generate_for_domain(
                 with open(output_file, "a", encoding="utf-8") as fout:
                     fout.write(json.dumps(out_rec, ensure_ascii=False) + "\n")
                 stats["errors"] += 1
+                done_count += 1
+                if done_count % 25 == 0 or done_count == len(prompts):
+                    dt = max(1e-3, time.time() - t0)
+                    newly = done_count - resumed_count
+                    rate = newly / (dt / 60.0) if newly > 0 else 0.0
+                    tps = stats["completion_tokens"] / dt
+                    eta = (len(prompts) - done_count) / rate if rate > 0 else 0.0
+                    print(
+                        f"[teacher] {prompt_file.name} progress: {done_count}/{len(prompts)} | "
+                        f"{rate:.1f} items/min | {tps:.1f} tok/s | ETA {eta:.1f}m",
+                        flush=True,
+                    )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
         list(pool.map(_run_one, pending))
 
     stats["wall_time_s"] = round(time.time() - t0, 1)
-    print(f"[teacher] Done {prompt_file.name}: {stats}")
+    print(f"[teacher] Done {prompt_file.name}: {stats}", flush=True)
     return stats
 
 
@@ -163,6 +193,7 @@ def main() -> None:
     parser.add_argument("--api-key", type=str, default=os.environ.get("OPENROUTER_API_KEY", "EMPTY"))
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--top-p", type=float, default=0.95)
+    parser.add_argument("--top-k", type=int, default=20)
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--limit", type=int, default=None)
@@ -178,6 +209,7 @@ def main() -> None:
             api_key=args.api_key,
             temperature=args.temperature,
             top_p=args.top_p,
+            top_k=args.top_k,
             max_tokens=args.max_tokens,
             concurrency=args.concurrency,
             limit=args.limit,

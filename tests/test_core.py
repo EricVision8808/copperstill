@@ -144,6 +144,35 @@ class TestVerifiers(unittest.TestCase):
         abs_bad, _ = verify_tool_eval(single_out, {"expect_no_tool": True, "expected_substrings": ["408"]})
         self.assertFalse(abs_bad)
 
+        # Qwen3.5 native XML tool-call format
+        xml_single = (
+            "<think>\nCheck weather.\n</think>\n\n"
+            "<tool_call>\n<function=get_weather>\n"
+            "<parameter=city>\nTokyo\n</parameter>\n"
+            "<parameter=days>\n3\n</parameter>\n"
+            "<parameter=tags>\n[\"rain\", \"wind\"]\n</parameter>\n"
+            "</function>\n</tool_call>"
+        )
+        parsed_xml = parse_tool_calls(xml_single)
+        self.assertEqual(len(parsed_xml), 1)
+        self.assertEqual(parsed_xml[0]["name"], "get_weather")
+        self.assertEqual(parsed_xml[0]["arguments"], {"city": "Tokyo", "days": 3, "tags": ["rain", "wind"]})
+        ok_xml, err_xml = verify_tool_eval(
+            xml_single,
+            {"expect_no_tool": False, "expected_calls": [{"name": "get_weather", "required_args": {"city": "Tokyo", "days": 3, "tags": ["rain", "wind"]}}]},
+        )
+        self.assertTrue(ok_xml, err_xml)
+
+        xml_parallel = (
+            "<tool_call>\n<function=get_weather>\n<parameter=city>\nOsaka\n</parameter>\n</function>\n</tool_call>\n"
+            "<tool_call>\n<function=get_weather>\n<parameter=city>\nHelsinki\n</parameter>\n</function>\n</tool_call>"
+        )
+        ok_xp, err_xp = verify_tool_eval(
+            xml_parallel,
+            {"expect_no_tool": False, "expected_calls": [{"name": "get_weather", "required_args": {"city": "Osaka"}}, {"name": "get_weather", "required_args": {"city": "Helsinki"}}]},
+        )
+        self.assertTrue(ok_xp, err_xp)
+
 
 class TestIterationController(unittest.TestCase):
     def test_promotion_and_weakest_domains(self) -> None:

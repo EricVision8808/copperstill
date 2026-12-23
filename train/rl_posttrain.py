@@ -247,7 +247,12 @@ def run_grpo(
         rewards = []
         passed_flags = []
         for comp in completions:
-            r, ok = compute_verifiable_reward(item, comp, concise_think_tokens=concise_think_tokens)
+            reward_text = (
+                f"<think>\n{comp}"
+                if (prompt_text.endswith("<think>\n") and "<think>" not in comp)
+                else comp
+            )
+            r, ok = compute_verifiable_reward(item, reward_text, concise_think_tokens=concise_think_tokens)
             rewards.append(r)
             passed_flags.append(ok)
 
@@ -255,7 +260,13 @@ def run_grpo(
         var_r = sum((r - mean_r) ** 2 for r in rewards) / len(rewards)
         std_r = var_r ** 0.5
         if std_r < 1e-6:
-            logs.append({"step": step, "mean_reward": mean_r, "skipped": True, "pass_rate": sum(passed_flags) / len(passed_flags)})
+            logs.append({"step": step, "domain": item.get("domain", ""), "mean_reward": mean_r, "skipped": True, "pass_rate": sum(passed_flags) / len(passed_flags)})
+            if (step + 1) % 5 == 0:
+                print(
+                    f"[grpo] step {step+1}/{max_steps} | dom={item.get('domain', '')} | SKIP | "
+                    f"mean_r={mean_r:.3f} | pass_rate={sum(passed_flags)/len(passed_flags):.2f} | updated={updated_steps}",
+                    flush=True,
+                )
             continue
 
         advantages = [(r - mean_r) / (std_r + 1e-6) for r in rewards]
@@ -289,14 +300,20 @@ def run_grpo(
         logs.append(
             {
                 "step": step,
+                "domain": item.get("domain", ""),
                 "mean_reward": round(mean_r, 4),
                 "pass_rate": round(sum(passed_flags) / len(passed_flags), 3),
                 "loss": round(step_loss, 5),
                 "skipped": False,
             }
         )
-        if (step + 1) % 10 == 0:
-            print(f"[grpo] step {step+1}/{max_steps} | mean_r={mean_r:.3f} | pass_rate={sum(passed_flags)/len(passed_flags):.2f} | loss={step_loss:.4f}")
+        if (step + 1) % 5 == 0:
+            print(
+                f"[grpo] step {step+1}/{max_steps} | dom={item.get('domain', '')} | "
+                f"mean_r={mean_r:.3f} | pass_rate={sum(passed_flags)/len(passed_flags):.2f} | "
+                f"loss={step_loss:.4f} | updated={updated_steps}",
+                flush=True,
+            )
 
     if updated_steps % grad_accum != 0:
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -306,6 +323,13 @@ def run_grpo(
     print("[grpo] Merging LoRA adapter into clean BF16 Qwen3_5ForConditionalGeneration...")
     merged = model.merge_and_unload()
     save_qwen35_checkpoint(merged, tokenizer, str(output_dir))
+
+    import gc
+
+    del merged, model, base_model, optimizer
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     metrics = {
         "method": "grpo",
@@ -317,7 +341,7 @@ def run_grpo(
     }
     with open(output_dir / "rl_metrics.json", "w", encoding="utf-8") as f:
         json.dump(metrics, f, indent=2)
-    print(f"[grpo] Saved merged BF16 checkpoint to {output_dir}")
+    print(f"[grpo] Saved merged BF16 checkpoint to {output_dir}", flush=True)
     return metrics
 
 
@@ -393,6 +417,14 @@ def run_dpo(
 
     merged = model.merge_and_unload()
     save_qwen35_checkpoint(merged, tokenizer, str(output_dir))
+
+    import gc
+
+    del merged, model, base_model, optimizer
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     metrics = {
         "method": "dpo",
         "model_source": model_path,
@@ -402,7 +434,7 @@ def run_dpo(
     }
     with open(output_dir / "rl_metrics.json", "w", encoding="utf-8") as f:
         json.dump(metrics, f, indent=2)
-    print(f"[dpo] Saved merged BF16 checkpoint to {output_dir} | avg_loss={metrics['avg_loss']:.4f}")
+    print(f"[dpo] Saved merged BF16 checkpoint to {output_dir} | avg_loss={metrics['avg_loss']:.4f}", flush=True)
     return metrics
 
 
