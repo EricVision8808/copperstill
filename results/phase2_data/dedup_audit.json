@@ -1,0 +1,22 @@
+{
+  "domains": {
+    "coding": {
+      "scanned": 1268,
+      "accepted": 700,
+      "rejected_invalid": 0,
+      "rejected_dup": 568
+    },
+    "math": {
+      "scanned": 1487,
+      "accepted": 1200,
+      "rejected_invalid": 257,
+      "rejected_dup": 30
+    },
+    "tool_use": {
+      "scanned": 257,
+      "accepted": 250,
+      "rejected_invalid": 0,
+      "rejected_dup": 7
+    }
+  }
+}

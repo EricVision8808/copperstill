@@ -166,7 +166,15 @@ def run_sft(
         total = sum(p.numel() for p in model.parameters())
         print(f"[sft] Full-parameter BF16 SFT (vision frozen): {trainable:,}/{total:,} trainable params ({100*trainable/total:.1f}%)")
 
+    import inspect
+
     output_dir.mkdir(parents=True, exist_ok=True)
+    ta_params = inspect.signature(TrainingArguments.__init__).parameters
+    warmup_kwargs = (
+        {"warmup_ratio": warmup_ratio}
+        if "warmup_ratio" in ta_params
+        else {"warmup_steps": warmup_ratio}
+    )
     train_args = TrainingArguments(
         output_dir=str(output_dir / "trainer_tmp"),
         per_device_train_batch_size=batch_size,
@@ -175,7 +183,6 @@ def run_sft(
         num_train_epochs=num_epochs,
         max_steps=max_steps,
         lr_scheduler_type="cosine",
-        warmup_ratio=warmup_ratio,
         weight_decay=weight_decay,
         bf16=True,
         fp16=False,
@@ -187,6 +194,7 @@ def run_sft(
         remove_unused_columns=False,
         report_to="none",
         dataloader_pin_memory=True,
+        **warmup_kwargs,
     )
 
     t0 = time.time()

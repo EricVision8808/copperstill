@@ -206,6 +206,7 @@ def run_grpo(
                     num_return_sequences=group_size,
                     pad_token_id=pad_id,
                     eos_token_id=eos_arg,
+                    use_cache=True,
                 )
                 batch_rows = [gens[i : i + 1] for i in range(gens.shape[0])]
             except Exception as exc:
@@ -219,6 +220,7 @@ def run_grpo(
                         top_p=top_p,
                         pad_token_id=pad_id,
                         eos_token_id=eos_arg,
+                        use_cache=True,
                     )
                     for _ in range(group_size)
                 ]

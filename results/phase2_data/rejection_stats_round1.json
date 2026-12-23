@@ -1,0 +1,30 @@
+{
+  "total_kept": 1363,
+  "total_seen": 2150,
+  "domains": {
+    "coding": {
+      "seen": 700,
+      "kept": 397,
+      "rejected_error": 0,
+      "rejected_loop": 136,
+      "rejected_verify": 167,
+      "keep_rate_pct": 56.71
+    },
+    "math": {
+      "seen": 1200,
+      "kept": 826,
+      "rejected_error": 0,
+      "rejected_loop": 6,
+      "rejected_verify": 368,
+      "keep_rate_pct": 68.83
+    },
+    "tool_use": {
+      "seen": 250,
+      "kept": 140,
+      "rejected_error": 1,
+      "rejected_loop": 0,
+      "rejected_verify": 109,
+      "keep_rate_pct": 56.0
+    }
+  }
+}
