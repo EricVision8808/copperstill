@@ -198,10 +198,13 @@ def run_phase2(cfg: Dict[str, Any], work_dir: Path, llama_dir: Path, smoke: bool
     prompts_dir.mkdir(parents=True, exist_ok=True)
     traj_dir.mkdir(parents=True, exist_ok=True)
 
+    audit_path = work_dir / "data" / "dedup_audit.json"
+    audit_data: Dict[str, Any] = json.loads(audit_path.read_text(encoding="utf-8")) if audit_path.exists() else {"domains": {}}
     for dom in target_domains:
         pfile = prompts_dir / f"{dom}.jsonl"
         if not pfile.exists():
-            curate_domain(dom, int(counts[dom]), dedup, pfile)
+            audit_data["domains"][dom] = curate_domain(dom, int(counts[dom]), dedup, pfile)
+    audit_path.write_text(json.dumps(audit_data, indent=2), encoding="utf-8")
 
     shard1 = ensure_teacher_gguf(
         cfg["models"]["teacher_gguf_repo"],

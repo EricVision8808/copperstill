@@ -103,6 +103,25 @@ def compute_verifiable_reward(
     return reward, passed
 
 
+def _interleave_domains(prompts: List[Dict[str, Any]], seed: int = 42) -> List[Dict[str, Any]]:
+    import random
+
+    rng = random.Random(seed)
+    by_dom: Dict[str, List[Dict[str, Any]]] = {}
+    for p in prompts:
+        by_dom.setdefault(str(p.get("domain", "other")), []).append(p)
+    for items in by_dom.values():
+        rng.shuffle(items)
+    ordered_doms = sorted(by_dom.keys())
+    out: List[Dict[str, Any]] = []
+    max_len = max((len(v) for v in by_dom.values()), default=0)
+    for i in range(max_len):
+        for d in ordered_doms:
+            if i < len(by_dom[d]):
+                out.append(by_dom[d][i])
+    return out
+
+
 def run_grpo(
     prompts_path: Path,
     model_path: str,
@@ -123,7 +142,7 @@ def run_grpo(
     import torch
     from peft import LoraConfig, get_peft_model
 
-    prompts = _load_jsonl(prompts_path)
+    prompts = _interleave_domains(_load_jsonl(prompts_path))
     if not prompts:
         raise ValueError(f"GRPO prompt file is empty: {prompts_path}")
 
@@ -145,6 +164,15 @@ def run_grpo(
     model = get_peft_model(base_model, peft_cfg).to("cuda" if torch.cuda.is_available() else "cpu")
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=learning_rate)
 
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+    eos_ids = []
+    if tokenizer.eos_token_id is not None:
+        eos_ids.append(int(tokenizer.eos_token_id))
+    im_end_id = tokenizer.convert_tokens_to_ids("<|im_end|>")
+    if isinstance(im_end_id, int) and im_end_id >= 0 and im_end_id not in eos_ids:
+        eos_ids.append(im_end_id)
+    eos_arg: Any = eos_ids if len(eos_ids) > 1 else (eos_ids[0] if eos_ids else None)
+
     t0 = time.time()
     optimizer.zero_grad()
     logs: List[Dict[str, Any]] = []
@@ -163,22 +191,52 @@ def run_grpo(
         prompt_enc = tokenizer(prompt_text, return_tensors="pt", add_special_tokens=False).to(model.device)
         prompt_len = int(prompt_enc["input_ids"].shape[1])
 
-        # Generate G rollouts for this prompt
+        # Generate G rollouts for this prompt (batched for ~4x speedup)
         model.eval()
         completions: List[str] = []
         full_seqs: List[torch.Tensor] = []
         with torch.inference_mode():
-            for _ in range(group_size):
-                gen = model.generate(
+            try:
+                gens = model.generate(
                     **prompt_enc,
                     max_new_tokens=max_new_tokens,
                     do_sample=True,
                     temperature=temperature,
                     top_p=top_p,
-                    pad_token_id=tokenizer.pad_token_id or tokenizer.eos_token_id,
-                    eos_token_id=tokenizer.eos_token_id,
+                    num_return_sequences=group_size,
+                    pad_token_id=pad_id,
+                    eos_token_id=eos_arg,
                 )
+                batch_rows = [gens[i : i + 1] for i in range(gens.shape[0])]
+            except Exception as exc:
+                print(f"[grpo] Batched generate fallback ({exc}); running sequential rollouts.")
+                batch_rows = [
+                    model.generate(
+                        **prompt_enc,
+                        max_new_tokens=max_new_tokens,
+                        do_sample=True,
+                        temperature=temperature,
+                        top_p=top_p,
+                        pad_token_id=pad_id,
+                        eos_token_id=eos_arg,
+                    )
+                    for _ in range(group_size)
+                ]
+
+            for gen in batch_rows:
                 comp_ids = gen[0, prompt_len:]
+                # Trim trailing pad/EOS copies introduced by batched generation
+                if eos_ids or pad_id is not None:
+                    stop_set = set(eos_ids)
+                    if pad_id is not None:
+                        stop_set.add(int(pad_id))
+                    cut = comp_ids.shape[0]
+                    for idx_tok in range(comp_ids.shape[0]):
+                        if int(comp_ids[idx_tok].item()) in stop_set:
+                            cut = idx_tok + 1
+                            break
+                    comp_ids = comp_ids[:cut]
+                    gen = gen[:, : prompt_len + cut]
                 text = tokenizer.decode(comp_ids, skip_special_tokens=False)
                 for stop_tok in ("<|im_end|>", "<|endoftext|>"):
                     if text.endswith(stop_tok):
