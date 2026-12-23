@@ -1,0 +1,8 @@
+{
+  "model_source": "/content/copperstill_work/gguf/hf_downloads/Qwen__Qwen3.5-4B",
+  "use_lora": false,
+  "num_examples": 1363,
+  "train_loss": 0.40312220086885053,
+  "global_step": 172,
+  "wall_time_s": 3339.3
+}
