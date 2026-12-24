@@ -1,0 +1,201 @@
+{
+  "method": "grpo_offline_clipped",
+  "model_source": "/content/copperstill_work/checkpoints/round1_wise35",
+  "rollouts_path": "/content/copperstill_work/data/grpo_rollouts_r2.jsonl",
+  "total_rollouts_seen": 580,
+  "informative_groups_available": 177,
+  "poison_pass0_filtered": 44,
+  "groups_trained": 160,
+  "optimizer_steps": 40,
+  "per_domain_counts": {
+    "coding": 88,
+    "math": 64,
+    "tool_use": 8
+  },
+  "avg_rollout_pass_rate": 0.4427,
+  "avg_rollout_loop_rate": 0.3892,
+  "avg_kl": 0.00137,
+  "wall_time_s": 1709.4,
+  "recent_logs": [
+    {
+      "step": 141,
+      "domain": "coding",
+      "mean_reward": -0.0875,
+      "pass_rate": 0.25,
+      "loss": -0.00864,
+      "mean_kl": 0.00265,
+      "step_s": 13.2
+    },
+    {
+      "step": 142,
+      "domain": "math",
+      "mean_reward": -0.0875,
+      "pass_rate": 0.25,
+      "loss": -0.00083,
+      "mean_kl": 0.00045,
+      "step_s": 13.9
+    },
+    {
+      "step": 143,
+      "domain": "coding",
+      "mean_reward": 0.8625,
+      "pass_rate": 0.75,
+      "loss": 0.00898,
+      "mean_kl": 0.0026,
+      "step_s": 8.4
+    },
+    {
+      "step": 144,
+      "domain": "math",
+      "mean_reward": -0.0875,
+      "pass_rate": 0.25,
+      "loss": -0.00417,
+      "mean_kl": 0.00156,
+      "step_s": 13.5
+    },
+    {
+      "step": 145,
+      "domain": "coding",
+      "mean_reward": 0.1625,
+      "pass_rate": 0.25,
+      "loss": -0.00052,
+      "mean_kl": 0.00239,
+      "step_s": 11.2
+    },
+    {
+      "step": 146,
+      "domain": "coding",
+      "mean_reward": 0.8625,
+      "pass_rate": 0.75,
+      "loss": 0.00481,
+      "mean_kl": 0.00508,
+      "step_s": 8.0
+    },
+    {
+      "step": 147,
+      "domain": "math",
+      "mean_reward": 0.7375,
+      "pass_rate": 0.75,
+      "loss": -0.00102,
+      "mean_kl": 0.00064,
+      "step_s": 13.5
+    },
+    {
+      "step": 148,
+      "domain": "coding",
+      "mean_reward": 0.8625,
+      "pass_rate": 0.75,
+      "loss": 0.00246,
+      "mean_kl": 0.00427,
+      "step_s": 9.1
+    },
+    {
+      "step": 149,
+      "domain": "math",
+      "mean_reward": 0.325,
+      "pass_rate": 0.5,
+      "loss": -0.00154,
+      "mean_kl": 0.00077,
+      "step_s": 14.3
+    },
+    {
+      "step": 150,
+      "domain": "coding",
+      "mean_reward": 0.7,
+      "pass_rate": 0.75,
+      "loss": -0.0076,
+      "mean_kl": 0.00347,
+      "step_s": 10.5
+    },
+    {
+      "step": 151,
+      "domain": "math",
+      "mean_reward": 0.2875,
+      "pass_rate": 0.25,
+      "loss": -2e-05,
+      "mean_kl": 0.00054,
+      "step_s": 7.4
+    },
+    {
+      "step": 152,
+      "domain": "coding",
+      "mean_reward": -0.125,
+      "pass_rate": 0.25,
+      "loss": -0.00368,
+      "mean_kl": 0.00291,
+      "step_s": 14.4
+    },
+    {
+      "step": 153,
+      "domain": "coding",
+      "mean_reward": 0.325,
+      "pass_rate": 0.5,
+      "loss": -0.00553,
+      "mean_kl": 0.0035,
+      "step_s": 8.8
+    },
+    {
+      "step": 154,
+      "domain": "math",
+      "mean_reward": 0.7375,
+      "pass_rate": 0.75,
+      "loss": -0.00049,
+      "mean_kl": 0.00074,
+      "step_s": 10.8
+    },
+    {
+      "step": 155,
+      "domain": "coding",
+      "mean_reward": 0.2875,
+      "pass_rate": 0.5,
+      "loss": -0.00224,
+      "mean_kl": 0.00205,
+      "step_s": 13.4
+    },
+    {
+      "step": 156,
+      "domain": "math",
+      "mean_reward": 0.7,
+      "pass_rate": 0.75,
+      "loss": -0.00367,
+      "mean_kl": 0.00106,
+      "step_s": 11.9
+    },
+    {
+      "step": 157,
+      "domain": "tool_use",
+      "mean_reward": 1.075,
+      "pass_rate": 1.0,
+      "loss": -0.00209,
+      "mean_kl": 0.00176,
+      "step_s": 10.2
+    },
+    {
+      "step": 158,
+      "domain": "coding",
+      "mean_reward": 0.25,
+      "pass_rate": 0.5,
+      "loss": -0.00136,
+      "mean_kl": 0.00564,
+      "step_s": 12.4
+    },
+    {
+      "step": 159,
+      "domain": "math",
+      "mean_reward": 1.075,
+      "pass_rate": 1.0,
+      "loss": -0.00474,
+      "mean_kl": 0.00124,
+      "step_s": 9.6
+    },
+    {
+      "step": 160,
+      "domain": "coding",
+      "mean_reward": 1.075,
+      "pass_rate": 1.0,
+      "loss": -0.00397,
+      "mean_kl": 0.00204,
+      "step_s": 10.0
+    }
+  ]
+}

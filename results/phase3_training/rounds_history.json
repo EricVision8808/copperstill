@@ -28,5 +28,12 @@
     "promoted": false,
     "reason": "regression_on_mbpp_plus:-3.97pts",
     "macro_avg_pct": 84.2
+  },
+  {
+    "round": 2,
+    "stage": "grpo",
+    "promoted": true,
+    "reason": "macro_improved:83.75->83.83",
+    "macro_avg_pct": 83.83
   }
 ]
