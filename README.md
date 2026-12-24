@@ -2,6 +2,10 @@
 
 Distilled **`Qwen/Qwen3.5-4B`** (4.54B BF16, Apache-2.0, hybrid Gated DeltaNet + Gated Attention) from **`Qwen/Qwen4-35B-A3B`** (thinking mode enabled) on coding, math reasoning, and agentic tool use — trained on a **single Colab A100-80GB High-RAM GPU** with **\$0.00 teacher API spend**, closing **69.2% of the 4B→35B gap** in BF16 (**`84.20%` vs `73.12%` base / `89.14%` teacher**) and deploying at **`2.74 GB` (`Q4_K_M` GGUF)** on a 16 GB laptop (**`80.48%`** macro avg, **nearly 2× base `MATH-500`**).
 
+- **BF16 Weights (Hugging Face):** https://huggingface.co/EricB8808/copperstill
+- **Quantized GGUFs (Hugging Face):** https://huggingface.co/EricB8808/copperstill-GGUF
+- **Distillation Dataset (Hugging Face):** https://huggingface.co/datasets/EricB8808/copperstill-dataset
+
 ---
 
 ## Primary Benchmark Results
@@ -52,7 +56,7 @@ Every intermediate checkpoint was scored on the full locked suite (all `164 + 37
 | `copperstill-Q8_0.gguf` | `Q8_0` | **4.482 GB** | `4482407392` | `0730d84325609e70b0b59e1e48a9164ff3393880e73281ce1ab0e8aa785228c2` | Yes |
 | `copperstill-BF16.gguf` | `BF16` | **8.424 GB** | — | — | Reference / merge |
 
-*(Hugging Face Hub upload was skipped per `--skip-hf`; weights and GGUF artifacts are staged outside git.)*
+*(Published publicly on Hugging Face at [EricB8808/copperstill-GGUF](https://huggingface.co/EricB8808/copperstill-GGUF).)*
 
 ---
 
@@ -60,6 +64,9 @@ Every intermediate checkpoint was scored on the full locked suite (all `164 + 37
 
 ### `llama.cpp`
 ```bash
+# Download from Hugging Face
+hf download EricB8808/copperstill-GGUF copperstill-Q4_K_M.gguf --local-dir .
+
 # CLI chat
 ./llama-cli -m copperstill-Q4_K_M.gguf -c 16384 -ngl 99 --jinja --temp 0.6 --top-p 0.95 --top-k 20
 
@@ -68,7 +75,11 @@ Every intermediate checkpoint was scored on the full locked suite (all `164 + 37
 ```
 
 ### `ollama`
-Create a `Modelfile` pointing to `copperstill-Q4_K_M.gguf`:
+```bash
+# Direct one-line pull & run from Hugging Face
+ollama run hf.co/EricB8808/copperstill-GGUF:Q4_K_M
+```
+Or create from a local `Modelfile` pointing to `copperstill-Q4_K_M.gguf`:
 ```dockerfile
 FROM ./copperstill-Q4_K_M.gguf
 PARAMETER temperature 0.6
