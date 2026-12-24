@@ -196,5 +196,98 @@ class TestGitIgnoreSafety(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"Expected {sample} to be ignored by .gitignore")
 
 
+class TestOfflineGRPO(unittest.TestCase):
+    def test_build_messages_prepends_system_for_tool_use(self) -> None:
+        from train.rl_posttrain import _build_messages
+
+        item = {
+            "system": "Use tools carefully.",
+            "messages": [{"role": "user", "content": "What is the weather?"}],
+        }
+        msgs = _build_messages(item)
+        self.assertEqual(msgs[0], {"role": "system", "content": "Use tools carefully."})
+        self.assertEqual(msgs[1], {"role": "user", "content": "What is the weather?"})
+        # Should not mutate original item["messages"]
+        self.assertEqual(len(item["messages"]), 1)
+
+        with_sys = {"system": "Fallback", "messages": [{"role": "system", "content": "Custom"}, {"role": "user", "content": "Hi"}]}
+        self.assertEqual(_build_messages(with_sys)[0]["content"], "Custom")
+
+    def test_truncated_and_domain_concise_rewards(self) -> None:
+        from train.rl_posttrain import compute_verifiable_reward
+
+        math_item = {"domain": "math", "gold_answer": "42"}
+        r_trunc, ok_trunc = compute_verifiable_reward(
+            math_item,
+            "<think>partial work</think>wrong",
+            truncated=True,
+            loop_penalty=-0.5,
+        )
+        self.assertFalse(ok_trunc)
+        self.assertEqual(r_trunc, -0.5)
+
+        dom_cfg = {"coding": 500, "math": 700, "tool_use": 250}
+        concise_math = "<think>" + " ".join(f"w{i}" for i in range(450)) + "</think>\n\\boxed{42}"  # ~585 approx tokens > 500, <= 700
+        r_m, ok_m = compute_verifiable_reward(
+            math_item,
+            concise_math,
+            concise_think_tokens=500,
+            concise_bonus=0.15,
+            domain_concise_tokens=dom_cfg,
+        )
+        self.assertTrue(ok_m)
+        self.assertAlmostEqual(r_m, 1.15, places=4)
+
+        code_item = {"domain": "coding", "tests": "assert add(1, 2) == 3"}
+        long_code = "<think>" + " ".join(f"c{i}" for i in range(450)) + "</think>\n```python\ndef add(a, b):\n    return a + b\n```"
+        r_c, ok_c = compute_verifiable_reward(
+            code_item,
+            long_code,
+            concise_think_tokens=500,
+            concise_bonus=0.15,
+            domain_concise_tokens=dom_cfg,
+        )
+        self.assertTrue(ok_c)
+        self.assertAlmostEqual(r_c, 1.0, places=4)
+
+    def test_select_informative_groups_filters_prioritizes_and_interleaves(self) -> None:
+        from train.rl_posttrain import select_informative_groups
+
+        rows = [
+            {"id": "c_zero", "domain": "coding", "std_reward": 0.0, "has_pass_contrast": False, "rollouts": [{"comp_ids": [1]}, {"comp_ids": [2]}]},
+            {"id": "c_concise", "domain": "coding", "std_reward": 0.1, "has_pass_contrast": False, "rollouts": [{"comp_ids": [1]}, {"comp_ids": [2]}]},
+            {"id": "c_contrast", "domain": "coding", "std_reward": 0.5, "has_pass_contrast": True, "rollouts": [{"comp_ids": [1]}, {"comp_ids": [2]}]},
+            {"id": "m_contrast", "domain": "math", "std_reward": 0.5, "has_pass_contrast": True, "rollouts": [{"comp_ids": [1]}, {"comp_ids": [2]}]},
+            {"id": "t_contrast", "domain": "tool_use", "std_reward": 0.5, "has_pass_contrast": True, "rollouts": [{"comp_ids": [1]}, {"comp_ids": [2]}]},
+        ]
+        picked = select_informative_groups(rows, max_train_groups=4)
+        ids = [r["id"] for r in picked]
+        self.assertNotIn("c_zero", ids)
+        self.assertEqual(len(picked), 4)
+        # First round picks contrast group from each domain before concise-only
+        self.assertEqual(set(ids[:3]), {"c_contrast", "m_contrast", "t_contrast"})
+        self.assertEqual(ids[3], "c_concise")
+
+    def test_clipped_grpo_loss(self) -> None:
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed in local environment")
+
+        from train.rl_posttrain import compute_clipped_grpo_loss
+
+        ref = torch.tensor([[-1.0, -2.0, -0.5]])
+        loss_eq, kl_eq = compute_clipped_grpo_loss(ref.clone(), ref, adv=1.0, kl_coef=0.04, clip_eps=0.2)
+        self.assertTrue(torch.isfinite(loss_eq))
+        self.assertAlmostEqual(float(kl_eq), 0.0, places=6)
+        self.assertAlmostEqual(float(loss_eq), -1.0, places=5)
+
+        # When pol_lp >> ref_lp and adv > 0, PPO clip caps surrogate at 1 + clip_eps = 1.2
+        pol_hi = ref + 2.0
+        loss_hi, kl_hi = compute_clipped_grpo_loss(pol_hi, ref, adv=1.0, kl_coef=0.0, clip_eps=0.2)
+        self.assertAlmostEqual(float(loss_hi), -1.2, places=5)
+        self.assertGreater(float(kl_hi), 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

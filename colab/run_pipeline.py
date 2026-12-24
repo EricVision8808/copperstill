@@ -35,7 +35,12 @@ from train.iterate_controller import (
     identify_weakest_domains,
     should_promote_checkpoint,
 )
-from train.rl_posttrain import run_grpo
+from train.rl_posttrain import (
+    generate_rollouts_via_server,
+    run_grpo,
+    run_grpo_offline,
+    select_grpo_prompts,
+)
 from train.sft_train import run_sft
 
 
@@ -367,21 +372,97 @@ def run_phase3(
             print(f"[iter] Skipping round{r}_grpo training (found {rl_metrics_path}).", flush=True)
         else:
             rl_cfg = cfg["rl"]
-            run_grpo(
-                prompts_path=grpo_prompts,
-                model_path=str(best_model_path),
-                output_dir=rl_out,
-                lora_r=int(rl_cfg["lora_r"]),
-                lora_alpha=int(rl_cfg["lora_alpha"]),
-                learning_rate=float(rl_cfg["learning_rate"]),
-                group_size=2 if smoke else int(rl_cfg["group_size"]),
-                kl_coef=float(rl_cfg["kl_coef"]),
-                max_new_tokens=512 if smoke else int(rl_cfg["max_new_tokens"]),
-                max_steps=4 if smoke else int(rl_cfg["max_steps"]),
-                grad_accum=2 if smoke else int(rl_cfg["grad_accum_steps"]),
-                chunk_size=int(rl_cfg["logprob_chunk_size"]),
-                concise_think_tokens=int(rl_cfg["concise_think_tokens"]),
-            )
+            rollout_backend = str(rl_cfg.get("rollout_backend", "server"))
+            if rollout_backend == "server":
+                p_counts = (
+                    {"coding": 4, "math": 4, "tool_use": 4}
+                    if smoke
+                    else dict(rl_cfg.get("prompt_counts", {"coding": 180, "math": 126, "tool_use": 54}))
+                )
+                selected_prompts = select_grpo_prompts(
+                    work_dir / "data" / "prompts",
+                    domain_counts=p_counts,
+                    seed=42 + r,
+                )
+                rollouts_path = work_dir / "data" / f"grpo_rollouts_r{r}.jsonl"
+                existing_n = (
+                    sum(1 for ln in rollouts_path.read_text(encoding="utf-8").splitlines() if ln.strip())
+                    if rollouts_path.exists()
+                    else 0
+                )
+                if existing_n < len(selected_prompts):
+                    rollout_gguf = ensure_bf16_gguf(
+                        best_model_path,
+                        llama_dir,
+                        work_dir / "gguf" / f"{Path(best_model_path).name}_BF16.gguf",
+                        cache_dir=work_dir / "hf_cache",
+                    )
+                    s_par = int(cfg["server"].get("student_parallel", 48))
+                    s_ctx = int(cfg["server"].get("student_ctx_size", 196608))
+                    proc = start_gguf_server(
+                        llama_cpp_dir=llama_dir,
+                        model_path=rollout_gguf,
+                        host=cfg["server"]["host"],
+                        port=cfg["server"]["port"],
+                        ctx_size=s_ctx,
+                        parallel=s_par,
+                        gpu_layers=cfg["server"]["gpu_layers"],
+                        log_path=work_dir / "logs" / f"grpo_rollout_r{r}_server.log",
+                        backend_sampling=bool(cfg["server"].get("backend_sampling", False)),
+                    )
+                    try:
+                        rewards_cfg = rl_cfg.get("rewards", {})
+                        generate_rollouts_via_server(
+                            prompts=selected_prompts,
+                            model_path=str(best_model_path),
+                            output_path=rollouts_path,
+                            server_base_url=f"http://{cfg['server']['host']}:{cfg['server']['port']}",
+                            group_size=2 if smoke else int(rl_cfg["group_size"]),
+                            max_new_tokens=512 if smoke else int(rl_cfg["max_new_tokens"]),
+                            temperature=float(rl_cfg.get("temperature", 0.8)),
+                            top_p=float(rl_cfg.get("top_p", 0.95)),
+                            top_k=int(rl_cfg.get("top_k", 20)),
+                            concurrency=s_par,
+                            concise_think_tokens=int(rl_cfg.get("concise_think_tokens", 500)),
+                            domain_concise_tokens=rl_cfg.get("domain_concise_tokens"),
+                            concise_bonus=float(rewards_cfg.get("concise_bonus", 0.15)),
+                            loop_penalty=float(rewards_cfg.get("loop_penalty", -0.5)),
+                        )
+                    finally:
+                        stop_server(proc)
+                else:
+                    print(f"[iter] Reusing complete rollouts file {rollouts_path} ({existing_n} prompts).", flush=True)
+
+                run_grpo_offline(
+                    rollouts_path=rollouts_path,
+                    model_path=str(best_model_path),
+                    output_dir=rl_out,
+                    lora_r=int(rl_cfg["lora_r"]),
+                    lora_alpha=int(rl_cfg["lora_alpha"]),
+                    learning_rate=float(rl_cfg["learning_rate"]),
+                    kl_coef=float(rl_cfg["kl_coef"]),
+                    clip_eps=float(rl_cfg.get("clip_eps", 0.2)),
+                    max_train_groups=4 if smoke else int(rl_cfg.get("max_train_groups", 128)),
+                    grad_accum=2 if smoke else int(rl_cfg["grad_accum_steps"]),
+                    chunk_size=int(rl_cfg["logprob_chunk_size"]),
+                    max_total_tokens=int(rl_cfg.get("max_total_tokens", 3072)),
+                )
+            else:
+                run_grpo(
+                    prompts_path=grpo_prompts,
+                    model_path=str(best_model_path),
+                    output_dir=rl_out,
+                    lora_r=int(rl_cfg["lora_r"]),
+                    lora_alpha=int(rl_cfg["lora_alpha"]),
+                    learning_rate=float(rl_cfg["learning_rate"]),
+                    group_size=2 if smoke else int(rl_cfg["group_size"]),
+                    kl_coef=float(rl_cfg["kl_coef"]),
+                    max_new_tokens=512 if smoke else int(rl_cfg["max_new_tokens"]),
+                    max_steps=4 if smoke else int(rl_cfg["max_steps"]),
+                    grad_accum=2 if smoke else int(rl_cfg["grad_accum_steps"]),
+                    chunk_size=int(rl_cfg["logprob_chunk_size"]),
+                    concise_think_tokens=int(rl_cfg["concise_think_tokens"]),
+                )
 
         rl_eval_dir = results_dir / f"eval_r{r}_grpo"
         rl_eval_summary_path = rl_eval_dir / "summary.json"
