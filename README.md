@@ -54,9 +54,8 @@ Every intermediate checkpoint was scored on the full locked suite (all `164 + 37
 | `copperstill-Q4_K_M.gguf` | `Q4_K_M` | **2.741 GB** | `2741248992` | `f73d0819418b60feca67e75ef0d373ec9ebc59a1119e0c40f54585cbfa088b4c` | Yes (< 3.5 GB) |
 | `copperstill-Q6_K.gguf` | `Q6_K` | **3.464 GB** | `3464059872` | `2c9cd6f4ef01ae4c22ebbe5633337a6836167181e72eda48814c77120b9ffb62` | Yes (< 3.5 GB) |
 | `copperstill-Q8_0.gguf` | `Q8_0` | **4.482 GB** | `4482407392` | `0730d84325609e70b0b59e1e48a9164ff3393880e73281ce1ab0e8aa785228c2` | Yes |
-| `copperstill-BF16.gguf` | `BF16` | **8.424 GB** | — | — | Reference / merge |
 
-*(Published publicly on Hugging Face at [EricB8808/copperstill-GGUF](https://huggingface.co/EricB8808/copperstill-GGUF).)*
+*(Published publicly on Hugging Face at [EricB8808/copperstill-GGUF](https://huggingface.co/EricB8808/copperstill-GGUF). Full BF16 safetensors weights live separately at [EricB8808/copperstill](https://huggingface.co/EricB8808/copperstill); the intermediate `8.424 GB` BF16 GGUF used for quantization was not uploaded.)*
 
 ---
 
@@ -107,7 +106,7 @@ ollama create copperstill -f Modelfile && ollama run copperstill
 
 - **Hardware:** Single Google Colab **A100-SXM4-80GB High-RAM** GPU (`13.10 CU/hr`, 167 GB host RAM).
 - **Teacher API Spend:** **\$0.00** (served `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL` locally with `-ot per_layer_token_embd=CPU` engram offload into host RAM).
-- **Final Colab CU Balance:** Tracked in session handoff (remaining balance preserved after Phase 4 quantization, full `Q4_K_M` eval, and SHA-256 verified downloads).
+- **Colab Compute Used:** **`147.78 CU` (~11.3 A100-80GB hours)** for Phases 1–4 (baselines, teacher generation, SFT + WiSE-FT + GRPO R1/R2, full ablations, quantization, and `Q4_K_M` eval), and **`160.87 CU` (~12.3 A100-80GB hours) total** including artifact downloads and the BF16 Hugging Face upload (from `160.93 CU` starting balance to `0.06 CU` remaining at `13.10 CU/hr`).
 
 ---
 
