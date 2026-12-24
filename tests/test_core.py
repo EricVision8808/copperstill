@@ -254,15 +254,17 @@ class TestOfflineGRPO(unittest.TestCase):
         from train.rl_posttrain import select_informative_groups
 
         rows = [
-            {"id": "c_zero", "domain": "coding", "std_reward": 0.0, "has_pass_contrast": False, "rollouts": [{"comp_ids": [1]}, {"comp_ids": [2]}]},
-            {"id": "c_concise", "domain": "coding", "std_reward": 0.1, "has_pass_contrast": False, "rollouts": [{"comp_ids": [1]}, {"comp_ids": [2]}]},
-            {"id": "c_contrast", "domain": "coding", "std_reward": 0.5, "has_pass_contrast": True, "rollouts": [{"comp_ids": [1]}, {"comp_ids": [2]}]},
-            {"id": "m_contrast", "domain": "math", "std_reward": 0.5, "has_pass_contrast": True, "rollouts": [{"comp_ids": [1]}, {"comp_ids": [2]}]},
-            {"id": "t_contrast", "domain": "tool_use", "std_reward": 0.5, "has_pass_contrast": True, "rollouts": [{"comp_ids": [1]}, {"comp_ids": [2]}]},
+            {"id": "c_zero", "domain": "coding", "std_reward": 0.0, "pass_rate": 0.0, "has_pass_contrast": False, "rollouts": [{"comp_ids": [1], "passed": False}, {"comp_ids": [2], "passed": False}]},
+            {"id": "c_poison", "domain": "coding", "std_reward": 0.25, "pass_rate": 0.0, "has_pass_contrast": False, "rollouts": [{"comp_ids": [1], "passed": False}, {"comp_ids": [2], "passed": False}]},
+            {"id": "c_concise", "domain": "coding", "std_reward": 0.1, "pass_rate": 1.0, "has_pass_contrast": False, "rollouts": [{"comp_ids": [1], "passed": True}, {"comp_ids": [2], "passed": True}]},
+            {"id": "c_contrast", "domain": "coding", "std_reward": 0.5, "pass_rate": 0.5, "has_pass_contrast": True, "rollouts": [{"comp_ids": [1], "passed": True}, {"comp_ids": [2], "passed": False}]},
+            {"id": "m_contrast", "domain": "math", "std_reward": 0.5, "pass_rate": 0.5, "has_pass_contrast": True, "rollouts": [{"comp_ids": [1], "passed": True}, {"comp_ids": [2], "passed": False}]},
+            {"id": "t_contrast", "domain": "tool_use", "std_reward": 0.5, "pass_rate": 0.5, "has_pass_contrast": True, "rollouts": [{"comp_ids": [1], "passed": True}, {"comp_ids": [2], "passed": False}]},
         ]
-        picked = select_informative_groups(rows, max_train_groups=4)
+        picked = select_informative_groups(rows, max_train_groups=4, require_any_pass=True)
         ids = [r["id"] for r in picked]
         self.assertNotIn("c_zero", ids)
+        self.assertNotIn("c_poison", ids)
         self.assertEqual(len(picked), 4)
         # First round picks contrast group from each domain before concise-only
         self.assertEqual(set(ids[:3]), {"c_contrast", "m_contrast", "t_contrast"})

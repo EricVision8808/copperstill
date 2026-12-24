@@ -264,7 +264,10 @@ def run_phase3(
     start_time_s: float,
     start_round: int = 1,
     max_rounds_override: Optional[int] = None,
+    skip_sft: bool = False,
 ) -> Path:
+    import shutil
+
     print("\n================ PHASE 3: ITERATIVE TRAINING ================")
     results_dir = work_dir / "results"
     ckpt_dir = work_dir / "checkpoints"
@@ -293,65 +296,68 @@ def run_phase3(
             print(f"[iter] Stopping early at {elapsed_h:.2f}h (80% compute cap reached).")
             break
 
-        sft_data = work_dir / "data" / f"sft_round{r}.jsonl"
-        if not sft_data.exists():
-            sft_data = work_dir / "data" / "sft_round1.jsonl"
-
-        sft_out = ckpt_dir / f"round{r}_sft"
-        sft_metrics_path = sft_out / "train_metrics.json"
-        if sft_metrics_path.exists():
-            print(f"[iter] Skipping round{r}_sft training (found {sft_metrics_path}).", flush=True)
+        if skip_sft:
+            print(f"[iter] --skip-sft set: skipping round{r}_sft and eval_r{r}_sft (starting GRPO from {best_model_path}).", flush=True)
         else:
-            sft_cfg = cfg["sft"]
-            run_sft(
-                data_path=sft_data,
-                output_dir=sft_out,
-                model_name=str(best_model_path),
-                use_base=bool(sft_cfg["use_base"]),
-                use_lora=bool(sft_cfg["use_lora"]),
-                lora_r=int(sft_cfg["lora_r"]),
-                lora_alpha=int(sft_cfg["lora_alpha"]),
-                learning_rate=float(sft_cfg["lora_learning_rate"] if sft_cfg["use_lora"] else sft_cfg["learning_rate"]),
-                num_epochs=1.0 if smoke else float(sft_cfg["num_epochs"]),
-                batch_size=int(sft_cfg["per_device_batch_size"]),
-                grad_accum=2 if smoke else int(sft_cfg["gradient_accumulation_steps"]),
-                max_seq_len=1024 if smoke else int(sft_cfg["max_seq_len"]),
-                max_steps=3 if smoke else -1,
-                optimizer=str(sft_cfg["optimizer"]),
-            )
+            sft_data = work_dir / "data" / f"sft_round{r}.jsonl"
+            if not sft_data.exists():
+                sft_data = work_dir / "data" / "sft_round1.jsonl"
 
-        sft_eval_dir = results_dir / f"eval_r{r}_sft"
-        sft_eval_summary_path = sft_eval_dir / "summary.json"
-        if sft_eval_summary_path.exists():
-            print(f"[iter] Reusing cached {sft_eval_summary_path}.", flush=True)
-            sft_eval = json.loads(sft_eval_summary_path.read_text(encoding="utf-8"))
-        else:
-            sft_eval = _eval_bf16_via_server(
-                cfg=cfg,
-                model_or_dir=sft_out,
-                llama_dir=llama_dir,
-                out_gguf_path=work_dir / "gguf" / f"round{r}_sft_BF16.gguf",
-                output_dir=sft_eval_dir,
-                label=f"round{r}_sft",
-                max_tokens=1024 if smoke else cfg["eval"]["max_tokens"],
-                limit=limit,
-            )
-            promote, reason = should_promote_checkpoint(sft_eval, best_summary, cfg["iteration"]["max_regression_pts"])
-            append_round_history(results_dir / "rounds_history.json", {"round": r, "stage": "sft", "promoted": promote, "reason": reason, "macro_avg_pct": sft_eval["macro_avg_pct"]})
-            if promote:
-                best_summary = sft_eval
-                best_model_path = sft_out
-                (results_dir / "eval_best_bf16").mkdir(parents=True, exist_ok=True)
-                (results_dir / "eval_best_bf16" / "summary.json").write_text(json.dumps(best_summary, indent=2), encoding="utf-8")
-                best_ptr.write_text(str(best_model_path), encoding="utf-8")
-        if sft_eval_summary_path.exists():
-            promote, reason = should_promote_checkpoint(sft_eval, best_summary, cfg["iteration"]["max_regression_pts"])
-            if promote and str(best_model_path) != str(sft_out):
-                best_summary = sft_eval
-                best_model_path = sft_out
-                (results_dir / "eval_best_bf16").mkdir(parents=True, exist_ok=True)
-                (results_dir / "eval_best_bf16" / "summary.json").write_text(json.dumps(best_summary, indent=2), encoding="utf-8")
-                best_ptr.write_text(str(best_model_path), encoding="utf-8")
+            sft_out = ckpt_dir / f"round{r}_sft"
+            sft_metrics_path = sft_out / "train_metrics.json"
+            if sft_metrics_path.exists():
+                print(f"[iter] Skipping round{r}_sft training (found {sft_metrics_path}).", flush=True)
+            else:
+                sft_cfg = cfg["sft"]
+                run_sft(
+                    data_path=sft_data,
+                    output_dir=sft_out,
+                    model_name=str(best_model_path),
+                    use_base=bool(sft_cfg["use_base"]),
+                    use_lora=bool(sft_cfg["use_lora"]),
+                    lora_r=int(sft_cfg["lora_r"]),
+                    lora_alpha=int(sft_cfg["lora_alpha"]),
+                    learning_rate=float(sft_cfg["lora_learning_rate"] if sft_cfg["use_lora"] else sft_cfg["learning_rate"]),
+                    num_epochs=1.0 if smoke else float(sft_cfg["num_epochs"]),
+                    batch_size=int(sft_cfg["per_device_batch_size"]),
+                    grad_accum=2 if smoke else int(sft_cfg["gradient_accumulation_steps"]),
+                    max_seq_len=1024 if smoke else int(sft_cfg["max_seq_len"]),
+                    max_steps=3 if smoke else -1,
+                    optimizer=str(sft_cfg["optimizer"]),
+                )
+
+            sft_eval_dir = results_dir / f"eval_r{r}_sft"
+            sft_eval_summary_path = sft_eval_dir / "summary.json"
+            if sft_eval_summary_path.exists():
+                print(f"[iter] Reusing cached {sft_eval_summary_path}.", flush=True)
+                sft_eval = json.loads(sft_eval_summary_path.read_text(encoding="utf-8"))
+            else:
+                sft_eval = _eval_bf16_via_server(
+                    cfg=cfg,
+                    model_or_dir=sft_out,
+                    llama_dir=llama_dir,
+                    out_gguf_path=work_dir / "gguf" / f"round{r}_sft_BF16.gguf",
+                    output_dir=sft_eval_dir,
+                    label=f"round{r}_sft",
+                    max_tokens=1024 if smoke else cfg["eval"]["max_tokens"],
+                    limit=limit,
+                )
+                promote, reason = should_promote_checkpoint(sft_eval, best_summary, cfg["iteration"]["max_regression_pts"])
+                append_round_history(results_dir / "rounds_history.json", {"round": r, "stage": "sft", "promoted": promote, "reason": reason, "macro_avg_pct": sft_eval["macro_avg_pct"]})
+                if promote:
+                    best_summary = sft_eval
+                    best_model_path = sft_out
+                    (results_dir / "eval_best_bf16").mkdir(parents=True, exist_ok=True)
+                    (results_dir / "eval_best_bf16" / "summary.json").write_text(json.dumps(best_summary, indent=2), encoding="utf-8")
+                    best_ptr.write_text(str(best_model_path), encoding="utf-8")
+            if sft_eval_summary_path.exists():
+                promote, reason = should_promote_checkpoint(sft_eval, best_summary, cfg["iteration"]["max_regression_pts"])
+                if promote and str(best_model_path) != str(sft_out):
+                    best_summary = sft_eval
+                    best_model_path = sft_out
+                    (results_dir / "eval_best_bf16").mkdir(parents=True, exist_ok=True)
+                    (results_dir / "eval_best_bf16" / "summary.json").write_text(json.dumps(best_summary, indent=2), encoding="utf-8")
+                    best_ptr.write_text(str(best_model_path), encoding="utf-8")
 
         # Stage B: Verifiable GRPO on combined coding + math + tool_use prompts
         ok_budget, elapsed_h = check_budget_remaining(start_time_s, cfg["budget"]["max_gpu_hours"], cfg["budget"]["early_stop_fraction"])
@@ -379,18 +385,32 @@ def run_phase3(
                     if smoke
                     else dict(rl_cfg.get("prompt_counts", {"coding": 180, "math": 126, "tool_use": 54}))
                 )
+                rollouts_path = work_dir / "data" / f"grpo_rollouts_r{r}.jsonl"
+                seed_rollouts = rl_cfg.get("seed_rollouts_path")
+                if seed_rollouts and Path(seed_rollouts).exists() and not rollouts_path.exists():
+                    rollouts_path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(Path(seed_rollouts), rollouts_path)
+                    print(f"[iter] Seeded {rollouts_path} from {seed_rollouts}.", flush=True)
+
+                existing_ids = set()
+                if rollouts_path.exists():
+                    for ln in rollouts_path.read_text(encoding="utf-8").splitlines():
+                        ln = ln.strip()
+                        if not ln:
+                            continue
+                        try:
+                            existing_ids.add(str(json.loads(ln)["id"]))
+                        except Exception:
+                            continue
+
                 selected_prompts = select_grpo_prompts(
                     work_dir / "data" / "prompts",
                     domain_counts=p_counts,
                     seed=42 + r,
+                    exclude_ids=existing_ids if seed_rollouts else None,
+                    math_openr1_ratio=float(rl_cfg.get("math_openr1_ratio", 0.70)),
                 )
-                rollouts_path = work_dir / "data" / f"grpo_rollouts_r{r}.jsonl"
-                existing_n = (
-                    sum(1 for ln in rollouts_path.read_text(encoding="utf-8").splitlines() if ln.strip())
-                    if rollouts_path.exists()
-                    else 0
-                )
-                if existing_n < len(selected_prompts):
+                if any(str(p["id"]) not in existing_ids for p in selected_prompts):
                     rollout_gguf = ensure_bf16_gguf(
                         best_model_path,
                         llama_dir,
@@ -431,7 +451,7 @@ def run_phase3(
                     finally:
                         stop_server(proc)
                 else:
-                    print(f"[iter] Reusing complete rollouts file {rollouts_path} ({existing_n} prompts).", flush=True)
+                    print(f"[iter] Reusing complete rollouts file {rollouts_path} ({len(existing_ids)} prompts).", flush=True)
 
                 run_grpo_offline(
                     rollouts_path=rollouts_path,
@@ -577,6 +597,7 @@ def main() -> None:
     parser.add_argument("--domains", nargs="+", default=None, help="Target domains for --phase 2.")
     parser.add_argument("--start-round", type=int, default=1, help="Starting round for --phase 3.")
     parser.add_argument("--max-rounds", type=int, default=None, help="Override max rounds for --phase 3.")
+    parser.add_argument("--skip-sft", action="store_true", default=False, help="Skip SFT and its eval in --phase 3.")
     args = parser.parse_args()
 
     cfg = _load_cfg(args.config)
@@ -602,6 +623,7 @@ def main() -> None:
             start_time_s,
             start_round=args.start_round,
             max_rounds_override=args.max_rounds,
+            skip_sft=args.skip_sft,
         )
     if args.phase in ("4", "all"):
         run_phase4(cfg, args.work_dir, args.llama_cpp_dir, args.smoke, best_model_path=best_model)

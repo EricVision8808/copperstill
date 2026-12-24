@@ -478,9 +478,12 @@ def select_grpo_prompts(
     prompts_dir: Path,
     domain_counts: Dict[str, int],
     seed: int = 42,
+    exclude_ids: Optional[Set[str]] = None,
+    math_openr1_ratio: float = 0.70,
 ) -> List[Dict[str, Any]]:
-    """Select strictly deduplicated prompts per domain (stratifying math ~70/30 OpenR1/GSM8K)."""
+    """Select strictly deduplicated prompts per domain (stratifying math by math_openr1_ratio)."""
     rng = random.Random(seed)
+    excluded = {str(x) for x in exclude_ids} if exclude_ids else set()
     selected_by_dom: Dict[str, List[Dict[str, Any]]] = {}
     for dom in sorted(domain_counts.keys()):
         target = int(domain_counts[dom])
@@ -490,7 +493,7 @@ def select_grpo_prompts(
         if not path.exists():
             print(f"[grpo] Warning: missing prompts file {path}; skipping domain={dom}.", flush=True)
             continue
-        rows = _load_jsonl(path)
+        rows = [r for r in _load_jsonl(path) if str(r.get("id")) not in excluded]
         if dom == "math":
             openr1 = [r for r in rows if "openr1" in str(r.get("source", "")).lower()]
             gsm8k = [r for r in rows if "gsm8k" in str(r.get("source", "")).lower()]
@@ -498,7 +501,7 @@ def select_grpo_prompts(
             rng.shuffle(openr1)
             rng.shuffle(gsm8k)
             rng.shuffle(other)
-            n_open = int(round(target * 0.70))
+            n_open = int(round(target * math_openr1_ratio))
             n_gsm = target - n_open
             picked = openr1[:n_open] + gsm8k[:n_gsm]
             if len(picked) < target:
@@ -833,14 +836,23 @@ def generate_rollouts_via_server(
     return summary
 
 
-def select_informative_groups(rows: List[Dict[str, Any]], max_train_groups: int) -> List[Dict[str, Any]]:
-    """Filter to groups with reward variance, prioritize pass-vs-fail contrast, and interleave domains."""
+def select_informative_groups(
+    rows: List[Dict[str, Any]],
+    max_train_groups: int,
+    require_any_pass: bool = True,
+) -> List[Dict[str, Any]]:
+    """Filter to groups with reward variance (and >=1 pass if require_any_pass), prioritize contrast, interleave domains."""
     by_dom: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
         if float(r.get("std_reward", 0.0)) < 1e-6:
             continue
         valid_rollouts = [x for x in r.get("rollouts", []) if x.get("comp_ids")]
         if len(valid_rollouts) < 2:
+            continue
+        if require_any_pass and (
+            float(r.get("pass_rate", 0.0)) <= 0.0
+            or not any(bool(x.get("passed")) for x in valid_rollouts)
+        ):
             continue
         by_dom.setdefault(str(r.get("domain", "other")), []).append(r)
 
@@ -894,10 +906,12 @@ def run_grpo_offline(
     from peft import LoraConfig, get_peft_model
 
     all_rows = _load_jsonl(rollouts_path)
-    all_informative = select_informative_groups(all_rows, max_train_groups=max(1, len(all_rows)))
-    groups = select_informative_groups(all_rows, max_train_groups=max_train_groups)
+    all_var = select_informative_groups(all_rows, max_train_groups=max(1, len(all_rows)), require_any_pass=False)
+    all_informative = select_informative_groups(all_rows, max_train_groups=max(1, len(all_rows)), require_any_pass=True)
+    poison_pass0_filtered = len(all_var) - len(all_informative)
+    groups = select_informative_groups(all_rows, max_train_groups=max_train_groups, require_any_pass=True)
     if not groups:
-        raise ValueError(f"No informative rollout groups (std_r >= 1e-6) found in {rollouts_path}")
+        raise ValueError(f"No clean informative rollout groups (std_r >= 1e-6 and pass_rate > 0) found in {rollouts_path}")
 
     dom_counts: Dict[str, int] = {}
     for g in groups:
@@ -907,7 +921,8 @@ def run_grpo_offline(
     avg_all_pass = sum(float(r.get("pass_rate", 0.0)) for r in all_rows) / max(1, len(all_rows))
     avg_all_loop = sum(float(r.get("loop_rate", 0.0)) for r in all_rows) / max(1, len(all_rows))
     print(
-        f"[grpo-offline] Loaded {len(all_rows)} prompts | informative={len(all_informative)} | "
+        f"[grpo-offline] Loaded {len(all_rows)} prompts | clean_informative={len(all_informative)} "
+        f"(poison_pass0_filtered={poison_pass0_filtered}) | "
         f"training={len(groups)} ({dom_counts}) | all_pass={avg_all_pass:.2f} all_loop={avg_all_loop:.2f}",
         flush=True,
     )
@@ -941,6 +956,7 @@ def run_grpo_offline(
         step_t0 = time.time()
         prompt_ids = [int(t) for t in group["prompt_ids"]]
         rollouts = [r for r in group.get("rollouts", []) if r.get("comp_ids")]
+        assert any(bool(r.get("passed")) for r in rollouts), f"Zero-pass poison group slipped into step {step+1}: {group.get('id')}"
         rewards = [float(r["reward"]) for r in rollouts]
         mean_r = sum(rewards) / len(rewards)
         var_r = sum((r - mean_r) ** 2 for r in rewards) / len(rewards)
@@ -1022,6 +1038,7 @@ def run_grpo_offline(
         "rollouts_path": str(rollouts_path),
         "total_rollouts_seen": len(all_rows),
         "informative_groups_available": len(all_informative),
+        "poison_pass0_filtered": poison_pass0_filtered,
         "groups_trained": len(logs),
         "optimizer_steps": opt_steps,
         "per_domain_counts": dom_counts,
