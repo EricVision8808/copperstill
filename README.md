@@ -5,6 +5,7 @@ Distilled **`Qwen/Qwen3.5-4B`** (4.54B BF16, Apache-2.0, hybrid Gated DeltaNet +
 - **BF16 Weights (Hugging Face):** https://huggingface.co/EricB8808/copperstill
 - **Quantized GGUFs (Hugging Face):** https://huggingface.co/EricB8808/copperstill-GGUF
 - **Distillation Dataset (Hugging Face):** https://huggingface.co/datasets/EricB8808/copperstill-dataset
+- **System Card:** [SYSTEM_CARD.md](SYSTEM_CARD.md)
 
 ---
 
@@ -135,6 +136,7 @@ python3 colab/run_pipeline.py --phase all --skip-hf --work-dir /content/copperst
 
 ## Repository Layout
 
+- `SYSTEM_CARD.md` — Full v1 system card (data audit, training recipe, ablations, compute cost, and limitations)
 - `configs/copperstill.yaml` — Model, budget, distillation, SFT, offline clipped GRPO, and quantization config
 - `eval/` — Benchmark locking, exact + 8-gram dedup, programmatic verifiers, `tool_eval_50.jsonl`, and evaluator
 - `data/` — Prompt curation (MIT/Apache-2.0), resumable teacher generator, and rejection sampling
