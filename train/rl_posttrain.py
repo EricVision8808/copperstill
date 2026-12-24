@@ -195,7 +195,8 @@ def run_grpo(
         model.eval()
         completions: List[str] = []
         full_seqs: List[torch.Tensor] = []
-        with torch.inference_mode():
+        step_t0 = time.time()
+        with torch.no_grad():
             try:
                 gens = model.generate(
                     **prompt_enc,
@@ -210,7 +211,7 @@ def run_grpo(
                 )
                 batch_rows = [gens[i : i + 1] for i in range(gens.shape[0])]
             except Exception as exc:
-                print(f"[grpo] Batched generate fallback ({exc}); running sequential rollouts.")
+                print(f"[grpo] Batched generate fallback ({exc}); running sequential rollouts.", flush=True)
                 batch_rows = [
                     model.generate(
                         **prompt_enc,
@@ -244,8 +245,9 @@ def run_grpo(
                     if text.endswith(stop_tok):
                         text = text[: -len(stop_tok)]
                 completions.append(text.strip())
-                full_seqs.append(gen)
+                full_seqs.append(gen.detach().clone())
 
+        gen_dt = time.time() - step_t0
         rewards = []
         passed_flags = []
         for comp in completions:
@@ -262,11 +264,13 @@ def run_grpo(
         var_r = sum((r - mean_r) ** 2 for r in rewards) / len(rewards)
         std_r = var_r ** 0.5
         if std_r < 1e-6:
-            logs.append({"step": step, "domain": item.get("domain", ""), "mean_reward": mean_r, "skipped": True, "pass_rate": sum(passed_flags) / len(passed_flags)})
-            if (step + 1) % 5 == 0:
+            step_dt = time.time() - step_t0
+            logs.append({"step": step, "domain": item.get("domain", ""), "mean_reward": mean_r, "skipped": True, "pass_rate": sum(passed_flags) / len(passed_flags), "step_s": round(step_dt, 1)})
+            if (step + 1) == 1 or (step + 1) % 5 == 0:
                 print(
                     f"[grpo] step {step+1}/{max_steps} | dom={item.get('domain', '')} | SKIP | "
-                    f"mean_r={mean_r:.3f} | pass_rate={sum(passed_flags)/len(passed_flags):.2f} | updated={updated_steps}",
+                    f"mean_r={mean_r:.3f} | pass_rate={sum(passed_flags)/len(passed_flags):.2f} | "
+                    f"updated={updated_steps} | gen={gen_dt:.1f}s total={step_dt:.1f}s | elapsed={time.time()-t0:.0f}s",
                     flush=True,
                 )
             continue
@@ -299,6 +303,7 @@ def run_grpo(
             optimizer.step()
             optimizer.zero_grad()
 
+        step_dt = time.time() - step_t0
         logs.append(
             {
                 "step": step,
@@ -307,13 +312,14 @@ def run_grpo(
                 "pass_rate": round(sum(passed_flags) / len(passed_flags), 3),
                 "loss": round(step_loss, 5),
                 "skipped": False,
+                "step_s": round(step_dt, 1),
             }
         )
-        if (step + 1) % 5 == 0:
+        if (step + 1) == 1 or (step + 1) % 5 == 0:
             print(
                 f"[grpo] step {step+1}/{max_steps} | dom={item.get('domain', '')} | "
                 f"mean_r={mean_r:.3f} | pass_rate={sum(passed_flags)/len(passed_flags):.2f} | "
-                f"loss={step_loss:.4f} | updated={updated_steps}",
+                f"loss={step_loss:.4f} | updated={updated_steps} | gen={gen_dt:.1f}s total={step_dt:.1f}s | elapsed={time.time()-t0:.0f}s",
                 flush=True,
             )
 
