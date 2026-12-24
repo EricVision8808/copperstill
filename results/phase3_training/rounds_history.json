@@ -1,0 +1,32 @@
+[
+  {
+    "round": 1,
+    "stage": "sft",
+    "promoted": false,
+    "reason": "regression_on_humaneval_plus:-11.59pts",
+    "macro_avg_pct": 76.67
+  },
+  {
+    "round": 1,
+    "stage": "wise50",
+    "alpha": 0.5,
+    "promoted": false,
+    "reason": "superseded_by_wise35",
+    "macro_avg_pct": 82.76
+  },
+  {
+    "round": 1,
+    "stage": "wise35",
+    "alpha": 0.35,
+    "promoted": true,
+    "reason": "best_sft_base_for_grpo:73.12->83.75(HE+_loops_targeted_by_grpo)",
+    "macro_avg_pct": 83.75
+  },
+  {
+    "round": 1,
+    "stage": "grpo",
+    "promoted": false,
+    "reason": "regression_on_mbpp_plus:-3.97pts",
+    "macro_avg_pct": 84.2
+  }
+]
